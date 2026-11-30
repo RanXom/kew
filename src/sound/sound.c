@@ -19,6 +19,7 @@
 
 #include "playback.h"
 #include "sound_facade.h"
+#include "subsonic/subsonic_library.h"
 #ifdef USE_FAAD
 #include "m4a.h"
 #endif
@@ -72,6 +73,10 @@ bool valid_file_path(char *file_path)
 {
         if (file_path == NULL || file_path[0] == '\0' || file_path[0] == '\r')
                 return false;
+
+        // Streamed entries have no local file yet; the decoder fetches them.
+        if (subsonic_path_is_streamable(file_path))
+                return true;
 
         if (exists_file(file_path) < 0)
                 return false;
@@ -1488,14 +1493,14 @@ sound_result_t sound_switch_decoder_type(char *file_path)
         }
 
         if (!valid_file_path(file_path)) {
-                free(file_path);
+                // NOTE: file_path belongs to the caller (often a Node's own
+                // field) -- freeing it here corrupted the heap in the past.
                 set_EOF_reached(true);
                 return -1;
         }
 
         const CodecOps *ops = find_codec_ops(file_path);
         if (!ops) {
-                free(file_path);
                 return -1;
         }
 
@@ -1680,7 +1685,12 @@ void *songdata_reader_thread(void *arg)
         char filepath[KEW_PATH_MAX];
         c_strcpy(filepath, loader_data->file_path, sizeof(filepath));
 
-        SongData *songdata = exists_file(filepath) >= 0 ? load_song_data(filepath) : NULL;
+        // Streamed subsonic:// entries have no local file yet; the decoder
+        // fetches them in chunks, so don't gate on exists_file().
+        bool streamable = subsonic_path_is_streamable(filepath);
+        SongData *songdata = (streamable || exists_file(filepath) >= 0)
+                                 ? load_song_data(filepath)
+                                 : NULL;
 
         if (loader_data->replaceNextSong) {
                 loader_data->loadInSlotA = !sound_is_using_slot_A();

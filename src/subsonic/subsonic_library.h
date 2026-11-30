@@ -14,6 +14,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+struct SubsonicStream;
+
 typedef struct FileSystemEntry FileSystemEntry;
 
 // True when [subsonic] is configured and enabled.
@@ -44,8 +46,15 @@ int subsonic_load_dir_children(struct FileSystemEntry *dir);
 // downloads into the LRU cache first. Always writes out[] on success.
 int subsonic_resolve_track(struct FileSystemEntry *e, char *out, size_t out_len);
 
-// Resolve a subsonic:// URL (as stored in playlist nodes) to a local, cached
-// path. Downloads if needed. 0 on success.
+// True when path is a streamable subsonic:// song URL.
+bool subsonic_path_is_streamable(const char *path);
+// Extract the song id from a subsonic:// song URL. 0 on success.
+int subsonic_path_song_id(const char *path, char *out, size_t n);
+// True when [subsonic] stream=true (experimental chunked streaming).
+bool subsonic_streaming_enabled(void);
+// Resolve a subsonic:// URL to a cached local file, downloading if needed.
 int subsonic_resolve_path(const char *path, char *out, size_t n);
+// Open a chunked stream for a subsonic:// song URL (NULL on failure).
+struct SubsonicStream *subsonic_open_stream_for_path(const char *path);
 
 #endif

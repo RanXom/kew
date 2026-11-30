@@ -20,6 +20,9 @@
 #endif
 
 #include "sound/audio_file_info.h"
+#include "subsonic/subsonic_library.h"
+#include "subsonic/subsonic_stream.h"
+#include <string.h>
 #include "webm.h"
 
 #define MAX_DECODERS 2
@@ -68,8 +71,82 @@ static ma_result init_vorbis_decoder(const char *filepath, const ma_decoding_bac
         return ma_libvorbis_init_file(filepath, config, NULL, decoder);
 }
 
+/* Streaming callbacks for subsonic:// tracks.
+ * The transport is strictly sequential (the server does not support Range),
+ * so we report non-seekable: telling opusfile otherwise makes it probe with
+ * SEEK_END and truncate the stream at the first buffered boundary. */
+static ma_result stream_read_cb(void *user, void *dst, size_t bytes, size_t *read)
+{
+        if (!read)
+                return MA_INVALID_ARGS;
+        *read = subsonic_stream_read((SubsonicStream *)user, dst, bytes);
+        return MA_SUCCESS;
+}
+
+static ma_result stream_seek_cb(void *user, ma_int64 offset, ma_seek_origin origin)
+{
+        (void)user;
+        (void)offset;
+        (void)origin;
+        return MA_ERROR; // non-seekable while streaming
+}
+
+static ma_result stream_tell_cb(void *user, ma_int64 *cursor)
+{
+        if (!cursor)
+                return MA_INVALID_ARGS;
+        *cursor = (ma_int64)subsonic_stream_tell((SubsonicStream *)user);
+        return MA_SUCCESS;
+}
+
+// Live streams keyed by their owning decoder, so uninit can close the right one.
+#define MAX_STREAM_SLOTS 4
+static struct {
+        void *decoder;
+        SubsonicStream *st;
+} stream_slots[MAX_STREAM_SLOTS];
+
+static void stream_slot_register(void *decoder, SubsonicStream *st)
+{
+        for (int i = 0; i < MAX_STREAM_SLOTS; i++) {
+                if (!stream_slots[i].st) {
+                        stream_slots[i].decoder = decoder;
+                        stream_slots[i].st = st;
+                        return;
+                }
+        }
+        subsonic_stream_close(st); // no slot: never leak a stream
+}
+
+static void stream_slot_close_for_decoder(void *decoder)
+{
+        for (int i = 0; i < MAX_STREAM_SLOTS; i++) {
+                if (stream_slots[i].decoder == decoder && stream_slots[i].st) {
+                        subsonic_stream_close(stream_slots[i].st);
+                        stream_slots[i].st = NULL;
+                        stream_slots[i].decoder = NULL;
+                        return;
+                }
+        }
+}
+
 static ma_result init_opus_decoder(const char *filepath, const ma_decoding_backend_config *config, void *decoder)
 {
+        if (subsonic_path_is_streamable(filepath) && subsonic_streaming_enabled()) {
+                SubsonicStream *st = subsonic_open_stream_for_path(filepath);
+                if (!st) {
+                        k_log("init_opus_decoder: could not open stream for '%s'\n", filepath);
+                        return MA_ERROR;
+                }
+                ma_result r = ma_libopus_init(stream_read_cb, stream_seek_cb, stream_tell_cb, st,
+                                              config, NULL, (ma_libopus *)decoder);
+                if (r != MA_SUCCESS) {
+                        subsonic_stream_close(st);
+                        return r;
+                }
+                stream_slot_register(decoder, st);
+                return MA_SUCCESS;
+        }
         return ma_libopus_init_file(filepath, config, NULL, decoder);
 }
 
@@ -239,6 +316,8 @@ static void uninit_ma_decoder(void *decoder)
 static void uninit_opus_decoder(void *decoder)
 {
         ma_libopus_uninit((ma_libopus *)decoder, NULL);
+        // Close the live stream (if any) after the decoder stops using it.
+        stream_slot_close_for_decoder(decoder);
 }
 
 static void uninit_vorbis_decoder(void *decoder)
@@ -610,6 +689,11 @@ void set_next_decoder(void *decoder, const enum decoder_type_t new_decoder_type)
 
 int is_decoding_possible(const char *filepath, const CodecOps *ops)
 {
+        // Streamable entries have no local file to probe, and probing would
+        // open (then tear down) a throwaway HTTP stream. Assume the server
+        // sends what we asked for.
+        if (subsonic_path_is_streamable(filepath))
+                return 0;
         if (ops == NULL)
         {
                 k_log("is_decoding_possible: codec ops is null, file: '%s'\n", filepath);

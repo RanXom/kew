@@ -16,6 +16,7 @@ void subsonic_config_init_defaults(SubsonicConfig *cfg)
         if (home)
                 snprintf(cfg->cache_dir, sizeof(cfg->cache_dir), "%s/.cache/kew/subsonic", home);
         snprintf(cfg->view, sizeof(cfg->view), "both");
+        cfg->stream = false; // experimental: see README note in subsonic_stream.c
 }
 
 int subsonic_default_view_mode(void)
@@ -112,6 +113,9 @@ int subsonic_config_load(SubsonicConfig *cfg)
                         cfg->cache_size_mb = atoi(val);
                 else if (strcasecmp(key, "cacheDir") == 0)
                         snprintf(cfg->cache_dir, sizeof(cfg->cache_dir), "%s", val);
+                else if (strcasecmp(key, "stream") == 0)
+                        cfg->stream = (strcasecmp(val, "1") == 0 || strcasecmp(val, "true") == 0 ||
+                                       strcasecmp(val, "yes") == 0);
                 else if (strcasecmp(key, "view") == 0)
                         snprintf(cfg->view, sizeof(cfg->view), "%s", val);
                 else if (strcasecmp(key, "enabled") == 0)

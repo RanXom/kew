@@ -22,6 +22,8 @@
 #include "sound/audiotypes.h"
 #include "sound/sound_facade.h"
 
+#include "subsonic/subsonic_cache.h"
+#include "subsonic/subsonic_config.h"
 #include "subsonic/subsonic_library.h"
 
 #include "sys/mpris.h"
@@ -73,18 +75,39 @@ void load_song(Node *song, bool is_first_decoder, bool replace_next_song)
         // once per track, at the moment it is about to play. Doing this in
         // load_song keeps album/artist enqueue instant and bounds the wait to a
         // single track.
-        if (song->song.file_path &&
-            strncmp(song->song.file_path, "subsonic://", sizeof("subsonic://") - 1) == 0) {
-                char resolved[KEW_PATH_MAX];
-                set_error_message(_("Downloading track from Aether..."));
-                if (subsonic_resolve_path(song->song.file_path, resolved, sizeof(resolved)) != 0) {
-                        ps->songHasErrors = true;
-                        k_log("load_song: subsonic resolve failed: '%s'", song->song.file_path);
-                        set_error_message(_("Could not download this track from Aether."));
-                        return;
+        // Remote tracks: if the whole file is already in the LRU cache, play it
+        // locally (instant, seekable). Otherwise leave the subsonic:// URL in
+        // place and let the Opus decoder stream it in chunks -- nothing is
+        // downloaded up-front.
+        if (subsonic_path_is_streamable(song->song.file_path)) {
+                SubsonicConfig cfg;
+                subsonic_config_init_defaults(&cfg);
+                subsonic_config_load(&cfg);
+                char cached[KEW_PATH_MAX];
+                if (subsonic_cache_lookup(&cfg, song->song.file_path[0] ? "" : "", cached, 0)) {
+                        // unused; kept for clarity
                 }
-                free(song->song.file_path);
-                song->song.file_path = strdup(resolved);
+                char id[64];
+                bool have = false;
+                if (subsonic_path_song_id(song->song.file_path, id, sizeof(id)) == 0)
+                        have = subsonic_cache_lookup(&cfg, id, cached, sizeof(cached));
+                if (have) {
+                        free(song->song.file_path);
+                        song->song.file_path = strdup(cached);
+                } else if (!cfg.stream) {
+                        // Streaming disabled: fetch the whole track up front.
+                        char resolved[KEW_PATH_MAX];
+                        set_error_message(_("Downloading track from Aether..."));
+                        if (subsonic_resolve_path(song->song.file_path, resolved,
+                                                  sizeof(resolved)) != 0) {
+                                ps->songHasErrors = true;
+                                set_error_message(_("Could not download this track from Aether."));
+                                return;
+                        }
+                        free(song->song.file_path);
+                        song->song.file_path = strdup(resolved);
+                }
+                // cfg.stream == true: keep subsonic:// so the decoder streams.
         }
 
         bool result = sound_system_is_decoding_possible(sound_sys, song->song.file_path);

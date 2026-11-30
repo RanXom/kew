@@ -1,6 +1,7 @@
 #include "subsonic_library.h"
 #include "subsonic_api.h"
 #include "subsonic_cache.h"
+#include "subsonic_stream.h"
 #include "subsonic_config.h"
 #include "../data/directorytree.h"
 
@@ -323,7 +324,10 @@ int subsonic_load_dir_children(struct FileSystemEntry *dir)
                 if (!f)
                         continue;
                 char path[160];
-                snprintf(path, sizeof(path), "%s%s", SUBSONIC_SONGS_PREFIX, s->id);
+                // The ".opus" suffix is load-bearing: kew selects the decoder
+                // from the file extension, so streamed entries must look like
+                // the container we actually receive.
+                snprintf(path, sizeof(path), "%s%s.%s", SUBSONIC_SONGS_PREFIX, s->id, ext);
                 set_path(f, path);
                 f->track_number = s->track_number > 0 ? s->track_number : 0;
                 f->disc_number = 1;
@@ -378,14 +382,52 @@ static void fetch_cover_sidecar(const char *song_id, const char *cached_path)
         g_free(s);
 }
 
+bool subsonic_streaming_enabled(void)
+{
+        ensure_cfg();
+        return g_cfg.stream && subsonic_config_is_complete(&g_cfg);
+}
+
+bool subsonic_path_is_streamable(const char *path)
+{
+        return path && strncmp(path, SUBSONIC_SONGS_PREFIX, sizeof(SUBSONIC_SONGS_PREFIX) - 1) == 0;
+}
+
+int subsonic_path_song_id(const char *path, char *out, size_t n)
+{
+        if (!subsonic_path_is_streamable(path))
+                return -1;
+        const char *id = path + sizeof(SUBSONIC_SONGS_PREFIX) - 1;
+        size_t i = 0;
+        while (id[i] && id[i] != '.' && i + 1 < n) { // tolerate a ".opus" suffix
+                out[i] = id[i];
+                i++;
+        }
+        out[i] = '\0';
+        return out[0] ? 0 : -1;
+}
+
+struct SubsonicStream *subsonic_open_stream_for_path(const char *path)
+{
+        char id[64];
+        if (subsonic_path_song_id(path, id, sizeof(id)) != 0)
+                return NULL;
+        ensure_cfg();
+        if (!subsonic_config_is_complete(&g_cfg))
+                return NULL;
+        return subsonic_stream_open(&g_cfg, id);
+}
+
 int subsonic_resolve_path(const char *path, char *out, size_t n)
 {
         if (!path || !out || n == 0)
                 return -1;
-        if (strncmp(path, SUBSONIC_SONGS_PREFIX, sizeof(SUBSONIC_SONGS_PREFIX) - 1) != 0)
+        if (!subsonic_path_is_streamable(path))
                 return -1;
         ensure_cfg();
-        const char *sid = path + sizeof(SUBSONIC_SONGS_PREFIX) - 1;
+        char sid[64];
+        if (subsonic_path_song_id(path, sid, sizeof(sid)) != 0)
+                return -1;
         if (subsonic_ensure_cached(&g_cfg, sid, out, n) != 0)
                 return -1;
         fetch_cover_sidecar(sid, out);

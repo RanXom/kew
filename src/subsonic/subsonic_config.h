@@ -21,6 +21,7 @@ typedef struct {
         int cache_size_mb;                       // LRU budget, default 2048
         char cache_dir[512];                     // default ~/.cache/kew/subsonic
         char view[16];                          // both | subsonic | local (library filter default)
+        bool stream;                            // chunked streaming (experimental, default off)
         bool enabled;
 } SubsonicConfig;
 

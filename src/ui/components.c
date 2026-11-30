@@ -560,14 +560,17 @@ static FileSystemEntry *component_library_helper_render_node(const Model *model,
 
                         draw_buffer_set_string(buf, draw_row, draw_col, empty_space, item_style);
 
-                        // │ spine: one per ancestor level that has following siblings.
+                        // │ spine: one per ancestor level that has following
+                        // siblings. Column must line up with that ancestor's own
+                        // connector, which sits after the 3-cell prefix:
+                        //   connector(depth d) = draw_col + (d-1)*4 + 3
                         if (depth >= 2) {
                                 FileSystemEntry *anc = entry;
                                 for (int lvl = depth - 1; lvl >= 1; lvl--) {
                                         anc = anc->parent;
                                         if (anc && anc->next)
                                                 draw_buffer_set_string(buf, draw_row,
-                                                                       draw_col + (lvl - 1) * 4,
+                                                                       draw_col + (lvl - 1) * 4 + 3,
                                                                        "│", item_style);
                                 }
                         }

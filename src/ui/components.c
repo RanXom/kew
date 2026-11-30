@@ -568,10 +568,14 @@ static FileSystemEntry *component_library_helper_render_node(const Model *model,
                                 FileSystemEntry *anc = entry;
                                 for (int lvl = depth - 1; lvl >= 1; lvl--) {
                                         anc = anc->parent;
-                                        if (anc && anc->next)
-                                                draw_buffer_set_string(buf, draw_row,
-                                                                       draw_col + (lvl - 1) * 4 + 3,
-                                                                       "│", item_style);
+                                        if (anc && anc->next) {
+                                                // NOTE: draw_buffer_set_string pads the rest of the
+                                                // row with spaces, which would erase spines already
+                                                // drawn to the right. Limit the width to one cell.
+                                                int sp_col = draw_col + (lvl - 1) * 4 + 3;
+                                                draw_buffer_set_string_truncated(buf, draw_row, sp_col,
+                                                                                "│", 1, item_style);
+                                        }
                                 }
                         }
 

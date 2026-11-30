@@ -17,6 +17,7 @@
 #include "ops/library_ops.h"
 #include "ops/playback_state.h"
 #include "ops/playlist_ops.h"
+#include "subsonic/subsonic_library.h"
 
 #include "common_ui.h"
 #include "settings.h"
@@ -3689,6 +3690,13 @@ bool component_expand_selected_folder(Model *model)
         UIState *ui = &model->state.ui;
         if (model->state.currentView == LIBRARY_VIEW) {
                 FileSystemEntry *entry = ui->current_lib_entry;
+                // Lazy-load virtual Subsonic dirs (artists -> albums -> songs).
+                if (entry && subsonic_is_unloaded_dir(entry)) {
+                        if (subsonic_load_dir_children(entry) != 0) {
+                                set_error_message(_("Subsonic: could not load from server."));
+                                return true;
+                        }
+                }
                 if (!entry || !entry->is_directory || !entry->children)
                         return false;
                 if (!model->state.settings.autoCloseFolders)

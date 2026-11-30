@@ -62,45 +62,12 @@ static int track_cmp(const void *a, const void *b)
         return x->track_number - y->track_number;
 }
 
-static const char *ext_for(const SubsonicConfig *cfg)
-{
-        if (g_strcmp0(cfg->format, "mp3") == 0)
-                return "mp3";
-        if (g_strcmp0(cfg->format, "raw") == 0)
-                return "flac";
-        return "opus";
-}
-
-// Ensure a song is cached. Returns cached path in out (static per call index).
-static const char *ensure_cached(SubsonicConfig *cfg, const char *song_id, int slot)
-{
-        static char cached[SUBSONIC_MAX_TRACKS][1024];
-        if (slot < 0 || slot >= SUBSONIC_MAX_TRACKS)
-                return NULL;
-        if (subsonic_cache_lookup(cfg, song_id, cached[slot], sizeof(cached[slot])))
-                return cached[slot];
-        char tmp[1024];
-        snprintf(tmp, sizeof(tmp), "%s/tmp-%s.part", cfg->cache_dir, song_id);
-        {
-                char *cmd = g_strdup_printf("mkdir -p '%s'", cfg->cache_dir);
-                (void)system(cmd);
-                g_free(cmd);
-        }
-        if (subsonic_download_track(cfg, song_id, tmp) != 0)
-                return NULL;
-        if (subsonic_cache_store(cfg, song_id, tmp, ext_for(cfg)) != 0)
-                return NULL;
-        if (!subsonic_cache_lookup(cfg, song_id, cached[slot], sizeof(cached[slot])))
-                return NULL;
-        return cached[slot];
-}
-
 // kew subsonic play <id>: ensure cached, rewrite argv to `play <path>`.
 static int cmd_play(SubsonicConfig *cfg, int *argc, char ***argv, const char *song_id)
 {
         char **av = *argv;
-        const char *cached = ensure_cached(cfg, song_id, 0);
-        if (!cached) {
+        static char cached[1024];
+        if (subsonic_ensure_cached(cfg, song_id, cached, sizeof(cached)) != 0) {
                 printf("subsonic: download failed\n");
                 return 1;
         }
@@ -142,13 +109,12 @@ static int cmd_album(SubsonicConfig *cfg, int *argc, char ***argv, const char *a
                 SubsonicSong *s = songs->pdata[i];
                 printf("[%u/%u] %s ...\n", i + 1, songs->len, s->title);
                 fflush(stdout);
-                const char *cached = ensure_cached(cfg, s->id, (int)i);
-                if (!cached) {
+                if (subsonic_ensure_cached(cfg, s->id, album_paths[n],
+                                           sizeof(album_paths[n])) != 0) {
                         printf("subsonic album: download failed for %s (%s)\n", s->title, s->id);
                         subsonic_free_songs(songs);
                         return 1;
                 }
-                g_strlcpy(album_paths[n], cached, sizeof(album_paths[n]));
                 album_argv[2 + n] = album_paths[n];
                 n++;
         }

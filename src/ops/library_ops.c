@@ -19,6 +19,7 @@
 
 #include "data/directorytree.h"
 #include "loader/tagLibWrapper.h"
+#include "subsonic/subsonic_library.h"
 
 #include "ui/components.h"
 #include "utils/file.h"
@@ -236,6 +237,14 @@ void *update_library_thread(void *arg)
                 return NULL;
         }
 
+        // Build the virtual Subsonic subtree before taking the lock (network I/O).
+        FileSystemEntry *subsonic_root = NULL;
+        if (subsonic_library_enabled()) {
+                // Built fresh each rescan; the old tree (with any previous
+                // virtual node) is freed below.
+                subsonic_root = subsonic_build_tree();
+        }
+
         pthread_mutex_lock(&(model->state.library_mutex));
 
         component_library_helper_reset(model);
@@ -247,6 +256,13 @@ void *update_library_thread(void *arg)
         model->library = tmp;
 
         sort_library_by(tmp, model->state.settings.current_library_sort);
+
+        if (subsonic_root) {
+                subsonic_root->parent = tmp;
+                subsonic_root->parent_id = tmp->id;
+                subsonic_root->next = tmp->children;
+                tmp->children = subsonic_root;
+        }
 
         model->library_updated = true;
 
@@ -417,7 +433,12 @@ void save_library(void)
 
         reset_sort_library();
 
+        // Virtual Subsonic nodes must never hit the binary cache: their
+        // children are fetched live and full_paths may have been rewritten
+        // to cache locations.
+        subsonic_ungraft_library(library);
         write_tree_to_binary(library, filepath);
+        subsonic_graft_library(library);
 
         free(filepath);
 }
@@ -503,12 +524,26 @@ void library_init(bool set_enqueued_status)
                 else
                         set_library_real_path_if_diff(NULL);
         }
+
+        if (model->library != NULL)
+                subsonic_graft_library(model->library);
 }
 
 void enqueue_song(FileSystemEntry *child)
 {
         if (!child)
                 return;
+
+        // Remote tracks resolve to LRU cache paths on first enqueue; the
+        // entry is rewritten in place so dequeue/search/playlist matching
+        // all see the same local path from here on.
+        if (subsonic_is_virtual(child)) {
+                char resolved[KEW_PATH_MAX];
+                if (subsonic_resolve_track(child, resolved, sizeof(resolved)) != 0) {
+                        set_error_message(_("Subsonic download failed."));
+                        return;
+                }
+        }
 
         Model *model = get_model();
 
@@ -659,11 +694,15 @@ int enqueue_album(FileSystemEntry *firstChild, FileSystemEntry **first_enqueued)
 
         while (entry != NULL && numberOfEntries < MAX_SORT_SIZE) {
                 if (!entry->is_directory && !entry->is_enqueued && is_music_file(entry->name)) {
-                        uint32_t disc_number = 0, track_number = 0;
-                        getTrackInfo(entry->full_path, &track_number, &disc_number);
+                        // Virtual Subsonic entries already carry track numbers from
+                        // the server; reading tags would fail on the scheme URL.
+                        if (!subsonic_is_virtual(entry)) {
+                                uint32_t disc_number = 0, track_number = 0;
+                                getTrackInfo(entry->full_path, &track_number, &disc_number);
 
-                        entry->track_number = track_number;
-                        entry->disc_number = disc_number;
+                                entry->track_number = track_number;
+                                entry->disc_number = disc_number;
+                        }
                         discArray[numberOfEntries] = entry;
                         discArray[numberOfEntries]->is_enqueued = 0;
 

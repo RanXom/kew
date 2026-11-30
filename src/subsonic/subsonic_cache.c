@@ -1,4 +1,5 @@
 #include "subsonic_cache.h"
+#include "subsonic_api.h"
 #include <dirent.h>
 #include <glib.h>
 #include <glib/gstdio.h>
@@ -73,6 +74,32 @@ int subsonic_cache_store(const SubsonicConfig *cfg, const char *song_id, const c
                 return -1;
         subsonic_cache_enforce_budget(cfg);
         return 0;
+}
+
+static const char *cache_ext(const SubsonicConfig *cfg)
+{
+        if (g_strcmp0(cfg->format, "mp3") == 0)
+                return "mp3";
+        if (g_strcmp0(cfg->format, "raw") == 0)
+                return "flac";
+        return "opus";
+}
+
+int subsonic_ensure_cached(const SubsonicConfig *cfg, const char *song_id, char *out,
+                           size_t out_len)
+{
+        if (!cfg || !song_id || !song_id[0] || !out || out_len == 0)
+                return -1;
+        if (subsonic_cache_lookup(cfg, song_id, out, out_len))
+                return 0;
+        char tmp[1024];
+        snprintf(tmp, sizeof(tmp), "%s/tmp-%s.part", cfg->cache_dir, song_id);
+        ensure_dir(cfg->cache_dir);
+        if (subsonic_download_track(cfg, song_id, tmp) != 0)
+                return -1;
+        if (subsonic_cache_store(cfg, song_id, tmp, cache_ext(cfg)) != 0)
+                return -1;
+        return subsonic_cache_lookup(cfg, song_id, out, out_len) ? 0 : -1;
 }
 
 typedef struct {

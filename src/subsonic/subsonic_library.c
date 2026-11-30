@@ -1,0 +1,266 @@
+#include "subsonic_library.h"
+#include "subsonic_api.h"
+#include "subsonic_cache.h"
+#include "subsonic_config.h"
+#include "../data/directorytree.h"
+
+#include <glib.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define SUBSONIC_ROOT_PATH "subsonic://"
+#define SUBSONIC_ARTISTS_PREFIX "subsonic://artists/"
+#define SUBSONIC_ALBUMS_PREFIX "subsonic://albums/"
+#define SUBSONIC_SONGS_PREFIX "subsonic://songs/"
+
+static SubsonicConfig g_cfg;
+static bool g_cfg_loaded = false;
+static int g_virtual_id = -1;
+
+static void ensure_cfg(void)
+{
+        if (!g_cfg_loaded) {
+                subsonic_config_init_defaults(&g_cfg);
+                subsonic_config_load(&g_cfg);
+                g_cfg_loaded = true;
+        }
+}
+
+bool subsonic_library_enabled(void)
+{
+        ensure_cfg();
+        return subsonic_config_is_complete(&g_cfg);
+}
+
+bool subsonic_is_virtual(const struct FileSystemEntry *e)
+{
+        return e && e->full_path &&
+               strncmp(e->full_path, SUBSONIC_ROOT_PATH, sizeof(SUBSONIC_ROOT_PATH) - 1) == 0;
+}
+
+bool subsonic_is_unloaded_dir(const struct FileSystemEntry *e)
+{
+        if (!e || !e->is_directory || e->children)
+                return false;
+        if (!subsonic_is_virtual(e))
+                return false;
+        // The root itself is always built eagerly; only artist/album dirs lazy-load.
+        return strncmp(e->full_path, SUBSONIC_ARTISTS_PREFIX, sizeof(SUBSONIC_ARTISTS_PREFIX) - 1) == 0 ||
+               strncmp(e->full_path, SUBSONIC_ALBUMS_PREFIX, sizeof(SUBSONIC_ALBUMS_PREFIX) - 1) == 0;
+}
+
+static FileSystemEntry *new_entry(const char *name, int is_dir, FileSystemEntry *parent)
+{
+        FileSystemEntry *e = calloc(1, sizeof(*e));
+        if (!e)
+                return NULL;
+        e->name = strdup(name);
+        if (!e->name) {
+                free(e);
+                return NULL;
+        }
+        e->is_directory = is_dir;
+        e->is_enqueued = 0;
+        e->mtime = 0;
+        e->parent = parent;
+        e->children = NULL;
+        e->next = NULL;
+        e->lastChild = NULL;
+        e->track_number = 0;
+        e->disc_number = 0;
+        e->id = g_virtual_id--;
+        e->parent_id = parent ? parent->id : -1;
+        e->full_path = NULL;
+        return e;
+}
+
+static void set_path(FileSystemEntry *e, const char *path)
+{
+        free(e->full_path);
+        e->full_path = strdup(path);
+}
+
+// Sanitize a display name: no '/' (tree separator), no newlines.
+static void sanitize(char *dst, size_t n, const char *src)
+{
+        size_t j = 0;
+        for (size_t i = 0; src[i] && j + 1 < n; i++) {
+                char c = src[i];
+                if (c == '/')
+                        c = '-';
+                if (c == '\n' || c == '\r')
+                        c = ' ';
+                dst[j++] = c;
+        }
+        dst[j] = '\0';
+}
+
+static const char *audio_ext(void)
+{
+        ensure_cfg();
+        if (g_strcmp0(g_cfg.format, "mp3") == 0)
+                return "mp3";
+        if (g_strcmp0(g_cfg.format, "raw") == 0)
+                return "flac";
+        return "opus";
+}
+
+struct FileSystemEntry *subsonic_build_tree(void)
+{
+        ensure_cfg();
+        if (!subsonic_config_is_complete(&g_cfg))
+                return NULL;
+
+        char *err = NULL;
+        GPtrArray *artists = subsonic_get_artists(&g_cfg, &err);
+        if (!artists) {
+                g_free(err);
+                return NULL;
+        }
+
+        FileSystemEntry *root = new_entry("Subsonic", 1, NULL);
+        if (!root) {
+                subsonic_free_artists(artists);
+                return NULL;
+        }
+        set_path(root, SUBSONIC_ROOT_PATH);
+
+        // Prepend insertion reverses order; iterate backwards to keep server order.
+        for (gint i = (gint)artists->len - 1; i >= 0; i--) {
+                SubsonicArtist *a = artists->pdata[i];
+                char name[256];
+                sanitize(name, sizeof(name), a->name);
+                FileSystemEntry *dir = new_entry(name[0] ? name : "Unknown Artist", 1, root);
+                if (!dir)
+                        continue;
+                char path[160];
+                snprintf(path, sizeof(path), "%s%s", SUBSONIC_ARTISTS_PREFIX, a->id);
+                set_path(dir, path);
+                dir->next = root->children;
+                root->children = dir;
+        }
+        subsonic_free_artists(artists);
+        return root;
+}
+
+void subsonic_graft_library(struct FileSystemEntry *library)
+{
+        if (!library || !subsonic_library_enabled())
+                return;
+        // Already grafted?
+        for (FileSystemEntry *c = library->children; c; c = c->next) {
+                if (c->full_path && strcmp(c->full_path, SUBSONIC_ROOT_PATH) == 0)
+                        return;
+        }
+        FileSystemEntry *vt = subsonic_build_tree();
+        if (!vt)
+                return;
+        vt->parent = library;
+        vt->parent_id = library->id;
+        vt->next = library->children;
+        library->children = vt;
+}
+
+void subsonic_ungraft_library(struct FileSystemEntry *library)
+{
+        if (!library)
+                return;
+        FileSystemEntry *prev = NULL;
+        for (FileSystemEntry *c = library->children; c; c = c->next) {
+                if (c->full_path && strcmp(c->full_path, SUBSONIC_ROOT_PATH) == 0) {
+                        if (prev)
+                                prev->next = c->next;
+                        else
+                                library->children = c->next;
+                        c->next = NULL;
+                        c->parent = NULL;
+                        return; // caller owns it (re-graft, no free)
+                }
+                prev = c;
+        }
+}
+
+int subsonic_load_dir_children(struct FileSystemEntry *dir)
+{
+        if (!dir || !subsonic_is_unloaded_dir(dir))
+                return -1;
+        ensure_cfg();
+
+        char *err = NULL;
+        if (strncmp(dir->full_path, SUBSONIC_ARTISTS_PREFIX, sizeof(SUBSONIC_ARTISTS_PREFIX) - 1) == 0) {
+                const char *aid = dir->full_path + sizeof(SUBSONIC_ARTISTS_PREFIX) - 1;
+                GPtrArray *albums = subsonic_get_albums(&g_cfg, aid, &err);
+                if (!albums) {
+                        g_free(err);
+                        return -1;
+                }
+                for (gint i = (gint)albums->len - 1; i >= 0; i--) {
+                        SubsonicAlbum *a = albums->pdata[i];
+                        char name[256];
+                        sanitize(name, sizeof(name), a->name);
+                        FileSystemEntry *d = new_entry(name[0] ? name : "Unknown Album", 1, dir);
+                        if (!d)
+                                continue;
+                        char path[160];
+                        snprintf(path, sizeof(path), "%s%s", SUBSONIC_ALBUMS_PREFIX, a->id);
+                        set_path(d, path);
+                        d->next = dir->children;
+                        dir->children = d;
+                }
+                subsonic_free_albums(albums);
+                return 0;
+        }
+
+        const char *lid = dir->full_path + sizeof(SUBSONIC_ALBUMS_PREFIX) - 1;
+        GPtrArray *songs = subsonic_get_songs(&g_cfg, lid, &err);
+        if (!songs) {
+                g_free(err);
+                return -1;
+        }
+        const char *ext = audio_ext();
+        for (gint i = (gint)songs->len - 1; i >= 0; i--) {
+                SubsonicSong *s = songs->pdata[i];
+                char title[220];
+                sanitize(title, sizeof(title), s->title);
+                char name[256];
+                if (s->track_number > 0)
+                        snprintf(name, sizeof(name), "%02d - %s.%s", s->track_number,
+                                 title[0] ? title : "Unknown", ext);
+                else
+                        snprintf(name, sizeof(name), "%s.%s", title[0] ? title : "Unknown", ext);
+                FileSystemEntry *f = new_entry(name, 0, dir);
+                if (!f)
+                        continue;
+                char path[160];
+                snprintf(path, sizeof(path), "%s%s", SUBSONIC_SONGS_PREFIX, s->id);
+                set_path(f, path);
+                f->track_number = s->track_number > 0 ? s->track_number : 0;
+                f->disc_number = 1;
+                f->next = dir->children;
+                dir->children = f;
+        }
+        subsonic_free_songs(songs);
+        return 0;
+}
+
+int subsonic_resolve_track(struct FileSystemEntry *e, char *out, size_t out_len)
+{
+        if (!e || !e->full_path || !out || out_len == 0)
+                return -1;
+        if (!subsonic_is_virtual(e)) {
+                g_strlcpy(out, e->full_path, out_len);
+                return 0;
+        }
+        if (strncmp(e->full_path, SUBSONIC_SONGS_PREFIX, sizeof(SUBSONIC_SONGS_PREFIX) - 1) != 0)
+                return -1;
+        ensure_cfg();
+        const char *sid = e->full_path + sizeof(SUBSONIC_SONGS_PREFIX) - 1;
+        if (subsonic_ensure_cached(&g_cfg, sid, out, out_len) != 0)
+                return -1;
+        // Rewrite the entry in place so dequeue, search and playlist matching
+        // all see the same local path from here on.
+        free(e->full_path);
+        e->full_path = strdup(out);
+        return e->full_path ? 0 : -1;
+}

@@ -26,7 +26,10 @@ struct FileSystemEntry *subsonic_build_tree(void);
 // Append/remove the virtual subtree to/from the library root. Graft is a
 // no-op when already present (e.g. after a rescan that regrafted itself).
 void subsonic_graft_library(struct FileSystemEntry *library);
-void subsonic_ungraft_library(struct FileSystemEntry *library);
+// Detach the virtual subtree without freeing it; returns the detached root
+// (NULL if absent) for reattachment.
+struct FileSystemEntry *subsonic_detach_library(struct FileSystemEntry *library);
+void subsonic_reattach_library(struct FileSystemEntry *library, struct FileSystemEntry *sub);
 
 // Scheme helpers.
 bool subsonic_is_virtual(const struct FileSystemEntry *e);

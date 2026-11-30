@@ -31,6 +31,17 @@
 void library_init(bool set_enqueued_status);
 
 /**
+ * Group depth-1 loose music files with known artist+album tags into
+ * virtual Artist -> Album directories (same hierarchy remote libraries
+ * have). Leaves keep real paths; group nodes use localgroup:// paths and
+ * are stripped before any binary-cache write.
+ */
+void local_group_loose_files(FileSystemEntry *library);
+
+/** Inverse of local_group_loose_files. */
+void local_ungroup_files(FileSystemEntry *library);
+
+/**
  * @brief Update the library by rescanning the given path.
  *
  * Spawns a background thread to rebuild the directory tree from the specified

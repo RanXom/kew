@@ -163,10 +163,10 @@ void subsonic_graft_library(struct FileSystemEntry *library)
         library->children = vt;
 }
 
-void subsonic_ungraft_library(struct FileSystemEntry *library)
+struct FileSystemEntry *subsonic_detach_library(struct FileSystemEntry *library)
 {
         if (!library)
-                return;
+                return NULL;
         FileSystemEntry *prev = NULL;
         for (FileSystemEntry *c = library->children; c; c = c->next) {
                 if (c->full_path && strcmp(c->full_path, SUBSONIC_ROOT_PATH) == 0) {
@@ -176,10 +176,26 @@ void subsonic_ungraft_library(struct FileSystemEntry *library)
                                 library->children = c->next;
                         c->next = NULL;
                         c->parent = NULL;
-                        return; // caller owns it (re-graft, no free)
+                        return c; // caller owns it (reattach, no free)
                 }
                 prev = c;
         }
+        return NULL;
+}
+
+void subsonic_reattach_library(struct FileSystemEntry *library, struct FileSystemEntry *sub)
+{
+        if (!library || !sub)
+                return;
+        // Never double-graft: bail if a root is already present.
+        for (FileSystemEntry *c = library->children; c; c = c->next) {
+                if (c->full_path && strcmp(c->full_path, SUBSONIC_ROOT_PATH) == 0)
+                        return;
+        }
+        sub->parent = library;
+        sub->parent_id = library->id;
+        sub->next = library->children;
+        library->children = sub;
 }
 
 int subsonic_load_dir_children(struct FileSystemEntry *dir)

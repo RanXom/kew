@@ -39,6 +39,8 @@
 #include <taglib/synchronizedlyricsframe.h>
 #include <taglib/tag.h>
 #include <taglib/textidentificationframe.h>
+#include <taglib/tpropertymap.h>
+#include <taglib/tstringlist.h>
 #include <taglib/vorbisfile.h>
 #include <taglib/wavfile.h>
 #include <taglib/xiphcomment.h>
@@ -1758,6 +1760,62 @@ void getTrackInfo(const char *filepath, uint32_t *track, uint32_t *disc)
         *disc = disc_number;
 
         return;
+}
+
+static std::string trim_copy(const std::string &in)
+{
+        size_t b = 0;
+        while (b < in.size() && isspace((unsigned char)in[b]))
+                b++;
+        size_t e = in.size();
+        while (e > b && isspace((unsigned char)in[e - 1]))
+                e--;
+        return in.substr(b, e - b);
+}
+
+void getArtistAlbumInfo(const char *filepath, char *artist, unsigned long artist_len,
+                        char *album, unsigned long album_len)
+{
+        if (artist && artist_len)
+                artist[0] = '\0';
+        if (album && album_len)
+                album[0] = '\0';
+        if (!filepath)
+                return;
+
+#ifdef _WIN32
+        std::wstring wpath = utf8ToWide(filepath);
+        TagLib::FileRef file(wpath.c_str());
+#else
+        TagLib::FileRef file(filepath);
+#endif
+
+        if (file.isNull() || !file.file())
+                return;
+
+        std::string artistStr;
+        std::string albumStr;
+
+        // Prefer ALBUMARTIST so compilations group under one artist.
+        TagLib::PropertyMap props = file.file()->properties();
+        if (!props.isEmpty()) {
+                auto aa = props.find("ALBUMARTIST");
+                if (aa != props.end() && !aa->second.isEmpty())
+                        artistStr = trim_copy(aa->second.front().to8Bit(true));
+        }
+
+        TagLib::Tag *tag = file.tag();
+        if (tag) {
+                if (artistStr.empty() && !tag->artist().isEmpty())
+                        artistStr = trim_copy(tag->artist().to8Bit(true));
+                if (!tag->album().isEmpty())
+                        albumStr = trim_copy(tag->album().to8Bit(true));
+        }
+
+        if (artist && artist_len)
+                snprintf(artist, artist_len, "%s", artistStr.c_str());
+        if (album && album_len)
+                snprintf(album, album_len, "%s", albumStr.c_str());
 }
 
 static std::string getComment(TagLib::File *file)

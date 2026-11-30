@@ -245,6 +245,8 @@ void *update_library_thread(void *arg)
                 // virtual node) is freed below.
                 subsonic_root = subsonic_build_tree();
         }
+        // Group loose local files the same way (tag reads = disk I/O).
+        local_group_loose_files(tmp);
 
         pthread_mutex_lock(&(model->state.library_mutex));
 
@@ -427,6 +429,256 @@ void update_library_if_changed_detected(bool wait_until_complete)
         }
 }
 
+#define LOCAL_GROUP_PREFIX "localgroup://"
+static int local_group_id = -2000000; // negative: stripped before any save
+
+static bool is_local_group_node(const FileSystemEntry *e)
+{
+        return e && e->full_path &&
+               strncmp(e->full_path, LOCAL_GROUP_PREFIX, sizeof(LOCAL_GROUP_PREFIX) - 1) == 0;
+}
+
+static void sanitize_group_name(char *dst, size_t n, const char *src)
+{
+        size_t j = 0;
+        for (size_t i = 0; src[i] && j + 1 < n; i++) {
+                char c = src[i];
+                if (c == '/')
+                        c = '-';
+                if (c == '\n' || c == '\r')
+                        c = ' ';
+                dst[j++] = c;
+        }
+        dst[j] = '\0';
+}
+
+static FileSystemEntry *new_group_node(const char *name, const char *path, FileSystemEntry *parent)
+{
+        FileSystemEntry *e = calloc(1, sizeof(*e));
+        if (!e)
+                return NULL;
+        e->name = strdup(name);
+        e->full_path = strdup(path);
+        if (!e->name || !e->full_path) {
+                free(e->name);
+                free(e->full_path);
+                free(e);
+                return NULL;
+        }
+        e->is_directory = 1;
+        e->parent = parent;
+        e->parent_id = parent ? parent->id : -1;
+        e->id = local_group_id--;
+        return e;
+}
+
+// Groups depth-1 loose music files with known artist+album tags into
+// virtual Artist -> Album directories, e.g. the same hierarchy remote
+// libraries already have. Leaves keep their real paths, so playback,
+// enqueue and search are unaffected. Deterministic: regrouping a tree
+// yields the identical structure, and ungrouped trees round-trip.
+void local_group_loose_files(FileSystemEntry *library)
+{
+        if (!library || !library->children)
+                return;
+
+        // Partition depth-1 children into keep (dirs, non-music, unknown
+        // tags) and move (music files with both tags known), stable order.
+        FileSystemEntry *keep_head = NULL, *keep_tail = NULL;
+        FileSystemEntry *move_head = NULL, *move_tail = NULL;
+        for (FileSystemEntry *c = library->children, *next; c; c = next) {
+                next = c->next;
+                c->next = NULL;
+                bool moveable = false;
+                if (!c->is_directory && is_music_file(c->name)) {
+                        char artist[256] = {0}, album[256] = {0};
+                        getArtistAlbumInfo(c->full_path, artist, sizeof(artist), album, sizeof(album));
+                        if (artist[0] && album[0])
+                                moveable = true; // key recomputed in the grouping pass below
+                }
+                if (moveable) {
+                        if (move_tail)
+                                move_tail->next = c;
+                        else
+                                move_head = c;
+                        move_tail = c;
+                } else {
+                        if (keep_tail)
+                                keep_tail->next = c;
+                        else
+                                keep_head = c;
+                        keep_tail = c;
+                }
+        }
+        if (!move_head) {
+                library->children = keep_head;
+                return;
+        }
+
+        // Group in first-seen order. Tags are re-read here (cheap, local disk)
+        // so no side channel is needed between the passes.
+        typedef struct Group {
+                char artist[256];
+                FileSystemEntry *node;
+                struct Group *next;
+        } Group;
+        typedef struct AlbumGroup {
+                FileSystemEntry *artist_node;
+                char album[256];
+                FileSystemEntry *node;
+                struct AlbumGroup *next;
+        } AlbumGroup;
+        Group *groups = NULL, *gtail = NULL;
+        AlbumGroup *albums = NULL, *atail = NULL;
+        FileSystemEntry *artists_head = NULL, *artists_tail = NULL;
+        // NOTE: f->next is overwritten when attaching the leaf below, so the
+        // iteration link must be saved up front (otherwise all but the first
+        // moved file would be dropped from the tree).
+        for (FileSystemEntry *f = move_head, *fnext; f; f = fnext) {
+                fnext = f->next;
+                char artist[256] = {0}, album[256] = {0};
+                getArtistAlbumInfo(f->full_path, artist, sizeof(artist), album, sizeof(album));
+                char san_artist[256], san_album[256];
+                sanitize_group_name(san_artist, sizeof(san_artist), artist);
+                sanitize_group_name(san_album, sizeof(san_album), album);
+                Group *g = groups;
+                while (g && strcmp(g->artist, san_artist) != 0)
+                        g = g->next;
+                if (!g) {
+                        char path[KEW_PATH_MAX];
+                        snprintf(path, sizeof(path), "%s%s", LOCAL_GROUP_PREFIX, san_artist);
+                        FileSystemEntry *an = new_group_node(san_artist, path, library);
+                        if (!an)
+                                continue;
+                        g = calloc(1, sizeof(*g));
+                        if (!g) {
+                                free(an->name);
+                                free(an->full_path);
+                                free(an);
+                                continue;
+                        }
+                        g_strlcpy(g->artist, san_artist, sizeof(g->artist));
+                        g->node = an;
+                        if (gtail)
+                                gtail->next = g;
+                        else
+                                groups = g;
+                        gtail = g;
+                        if (artists_tail)
+                                artists_tail->next = an;
+                        else
+                                artists_head = an;
+                        artists_tail = an;
+                }
+                AlbumGroup *a = albums;
+                while (a && !(a->artist_node == g->node && strcmp(a->album, san_album) == 0))
+                        a = a->next;
+                if (!a) {
+                        char path[KEW_PATH_MAX];
+                        snprintf(path, sizeof(path), "%s%s/%s", LOCAL_GROUP_PREFIX, san_artist, san_album);
+                        FileSystemEntry *an = new_group_node(san_album, path, g->node);
+                        if (!an)
+                                continue;
+                        a = calloc(1, sizeof(*a));
+                        if (!a) {
+                                free(an->name);
+                                free(an->full_path);
+                                free(an);
+                                continue;
+                        }
+                        a->artist_node = g->node;
+                        g_strlcpy(a->album, san_album, sizeof(a->album));
+                        a->node = an;
+                        if (atail)
+                                atail->next = a;
+                        else
+                                albums = a;
+                        atail = a;
+                        an->next = g->node->children;
+                        g->node->children = an;
+                }
+                f->parent = a->node;
+                f->parent_id = a->node->id;
+                f->next = a->node->children;
+                a->node->children = f;
+        }
+        // Restore encounter order inside albums (prepend reversed it).
+        for (AlbumGroup *a = albums; a; a = a->next) {
+                FileSystemEntry *rev = NULL;
+                for (FileSystemEntry *c = a->node->children, *nx; c; c = nx) {
+                        nx = c->next;
+                        c->next = rev;
+                        rev = c;
+                }
+                a->node->children = rev;
+        }
+        // Append group artists after the kept children.
+        if (keep_tail) {
+                keep_tail->next = artists_head;
+        } else {
+                keep_head = artists_head;
+        }
+        library->children = keep_head;
+        while (groups) {
+                Group *nx = groups->next;
+                free(groups);
+                groups = nx;
+        }
+        while (albums) {
+                AlbumGroup *nx = albums->next;
+                free(albums);
+                albums = nx;
+        }
+}
+
+// Inverse of local_group_loose_files: moves leaves back to the library root
+// (appended, in group order) and frees the virtual nodes. Used before any
+// binary-cache write so grouping never persists.
+void local_ungroup_files(FileSystemEntry *library)
+{
+        if (!library || !library->children)
+                return;
+        FileSystemEntry *keep_head = NULL, *keep_tail = NULL;
+        FileSystemEntry *back_head = NULL, *back_tail = NULL;
+        for (FileSystemEntry *c = library->children, *next; c; c = next) {
+                next = c->next;
+                c->next = NULL;
+                if (c->is_directory && is_local_group_node(c)) {
+                        for (FileSystemEntry *al = c->children, *anext; al; al = anext) {
+                                anext = al->next;
+                                for (FileSystemEntry *f = al->children, *fnext; f; f = fnext) {
+                                        fnext = f->next;
+                                        f->next = NULL;
+                                        f->parent = library;
+                                        f->parent_id = library->id;
+                                        if (back_tail)
+                                                back_tail->next = f;
+                                        else
+                                                back_head = f;
+                                        back_tail = f;
+                                }
+                                free(al->name);
+                                free(al->full_path);
+                                free(al);
+                        }
+                        free(c->name);
+                        free(c->full_path);
+                        free(c);
+                } else {
+                        if (keep_tail)
+                                keep_tail->next = c;
+                        else
+                                keep_head = c;
+                        keep_tail = c;
+                }
+        }
+        if (keep_tail)
+                keep_tail->next = back_head;
+        else
+                keep_head = back_head;
+        library->children = keep_head;
+}
+
 void save_library(void)
 {
         FileSystemEntry *library = get_library();
@@ -434,12 +686,14 @@ void save_library(void)
 
         reset_sort_library();
 
-        // Virtual Subsonic nodes must never hit the binary cache: their
-        // children are fetched live and full_paths may have been rewritten
-        // to cache locations.
-        subsonic_ungraft_library(library);
+        // Virtual nodes must never hit the binary cache: Subsonic children
+        // are fetched live (and full_paths may be rewritten to cache
+        // locations), and local grouping is rebuilt deterministically.
+        FileSystemEntry *sub = subsonic_detach_library(library);
+        local_ungroup_files(library);
         write_tree_to_binary(library, filepath);
-        subsonic_graft_library(library);
+        local_group_loose_files(library);
+        subsonic_reattach_library(library, sub);
 
         free(filepath);
 }
@@ -533,6 +787,7 @@ void library_init(bool set_enqueued_status)
                         model->state.ui.subsonic_view_mode = subsonic_default_view_mode();
                 }
                 subsonic_graft_library(model->library);
+                local_group_loose_files(model->library);
         }
 }
 

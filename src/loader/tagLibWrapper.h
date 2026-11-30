@@ -66,6 +66,21 @@ int extractTags(const char *input_file, TagSettings *tag_settings,
  */
 void getTrackInfo(const char *filepath, uint32_t* track, uint32_t* disc);
 
+/*
+ * @brief Extracts artist (album-artist preferred) and album from tags.
+ *
+ * Lightweight metadata read for library grouping: no artwork, no lyrics,
+ * no duration. Outputs are always NUL-terminated; empty string when unknown.
+ *
+ * @param filepath full file path
+ * @param artist output buffer for the artist (ALBUMARTIST preferred)
+ * @param artist_len size of the artist buffer
+ * @param album output buffer for the album
+ * @param album_len size of the album buffer
+ */
+void getArtistAlbumInfo(const char *filepath, char *artist, unsigned long artist_len,
+                        char *album, unsigned long album_len);
+
 
 #ifdef __cplusplus
 }

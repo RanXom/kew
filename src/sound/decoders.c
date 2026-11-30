@@ -106,8 +106,13 @@ static struct {
         SubsonicStream *st;
 } stream_slots[MAX_STREAM_SLOTS];
 
+static void stream_slot_close_for_decoder(void *decoder);
+
 static void stream_slot_register(void *decoder, SubsonicStream *st)
 {
+        // A recycled allocation can reuse the address; never keep two streams
+        // for one decoder pointer, or teardown closes the wrong one.
+        stream_slot_close_for_decoder(decoder);
         for (int i = 0; i < MAX_STREAM_SLOTS; i++) {
                 if (!stream_slots[i].st) {
                         stream_slots[i].decoder = decoder;
@@ -116,6 +121,14 @@ static void stream_slot_register(void *decoder, SubsonicStream *st)
                 }
         }
         subsonic_stream_close(st); // no slot: never leak a stream
+}
+
+static SubsonicStream *stream_slot_for_decoder(void *decoder)
+{
+        for (int i = 0; i < MAX_STREAM_SLOTS; i++)
+                if (stream_slots[i].decoder == decoder && stream_slots[i].st)
+                        return stream_slots[i].st;
+        return NULL;
 }
 
 static void stream_slot_close_for_decoder(void *decoder)
@@ -177,6 +190,11 @@ static void get_builtin_file_info_wrapper(
 
 static ma_result opus_get_data_format_wrapper(ma_data_source *pDataSource, ma_format *pFormat, ma_uint32 *pChannels, ma_uint32 *pSampleRate, ma_channel *pChannelMap, size_t channelMapCap)
 {
+        // op_channel_count() dereferences the opusfile handle unconditionally,
+        // so a decoder that is uninitialized (or whose init failed) must not be
+        // queried.
+        if (!pDataSource || !((ma_libopus *)pDataSource)->of)
+                return MA_ERROR;
         return ma_libopus_get_data_format((ma_libopus *)pDataSource, pFormat, pChannels, pSampleRate, pChannelMap, channelMapCap);
 }
 
@@ -363,6 +381,15 @@ static void setup_libopus(void *decoder, void *firstDecoder)
         d->onRead = ma_libopus_read_pcm_frames_wrapper;
         d->onSeek = ma_libopus_seek_to_pcm_frame_wrapper;
         d->onTell = ma_libopus_get_cursor_in_pcm_frames_wrapper;
+
+        // A live stream owns its own user-data pointer (the SubsonicStream).
+        // Inheriting the previous decoder's pointer here would make the stream
+        // callbacks read from the wrong -- or freed -- track.
+        SubsonicStream *st = stream_slot_for_decoder(decoder);
+        if (st) {
+                d->pReadSeekTellUserData = st;
+                return;
+        }
 
         if (firstDecoder != NULL) {
                 d->pReadSeekTellUserData = ((ma_libopus *)firstDecoder)->pReadSeekTellUserData;

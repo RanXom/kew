@@ -48,7 +48,6 @@ static size_t write_cb(void *ptr, size_t size, size_t nmemb, void *userp)
 {
         SubsonicStream *s = userp;
         size_t total = size * nmemb;
-        fprintf(stderr, "STREAM: write %zu bytes\n", total);
 
         pthread_mutex_lock(&s->mtx);
         if (atomic_load(&s->abort)) {
@@ -141,11 +140,7 @@ static void *download_thread(void *arg)
         curl_easy_setopt(h, CURLOPT_XFERINFOFUNCTION, progress_cb);
         curl_easy_setopt(h, CURLOPT_XFERINFODATA, s);
 
-        fprintf(stderr, "STREAM: GET %s\n", url);
         CURLcode rc = curl_easy_perform(h);
-        long http_code = 0;
-        curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &http_code);
-        fprintf(stderr, "STREAM: perform done rc=%d code=%ld\n", (int)rc, http_code);
         long code = 0;
         curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &code);
 
@@ -170,7 +165,6 @@ SubsonicStream *subsonic_stream_open(const SubsonicConfig *cfg, const char *song
 {
         if (!cfg || !song_id)
                 return NULL;
-        setvbuf(stderr, NULL, _IONBF, 0); // debug visibility
         SubsonicStream *s = calloc(1, sizeof(*s));
         if (!s)
                 return NULL;
@@ -229,7 +223,6 @@ size_t subsonic_stream_read(SubsonicStream *s, void *dst, size_t n)
 {
         if (!s || !dst || n == 0)
                 return 0;
-        fprintf(stderr, "STREAM: read(%zu) start pos=%zu len=%zu\n", n, s->pos, s->len);
         pthread_mutex_lock(&s->mtx);
         // opusfile (and miniaudio) treat a short read as end-of-stream, so wait
         // for the FULL request unless the track genuinely finished or failed.

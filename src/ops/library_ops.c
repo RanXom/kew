@@ -19,6 +19,7 @@
 
 #include "data/directorytree.h"
 #include "loader/tagLibWrapper.h"
+#include "subsonic/subsonic_config.h"
 #include "subsonic/subsonic_library.h"
 
 #include "ui/components.h"
@@ -525,8 +526,14 @@ void library_init(bool set_enqueued_status)
                         set_library_real_path_if_diff(NULL);
         }
 
-        if (model->library != NULL)
+        if (model->library != NULL) {
+                static bool subsonic_view_init = false;
+                if (!subsonic_view_init) {
+                        subsonic_view_init = true;
+                        model->state.ui.subsonic_view_mode = subsonic_default_view_mode();
+                }
                 subsonic_graft_library(model->library);
+        }
 }
 
 void enqueue_song(FileSystemEntry *child)

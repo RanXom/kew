@@ -693,6 +693,17 @@ traverse_children:
         { // Call render_tree_node recursively
                 FileSystemEntry *child = entry->children;
                 while (child != NULL) {
+                        // Library view filter (toggleSubsonicView key): at the top
+                        // level, hide local entries in Subsonic-only mode and hide
+                        // the Subsonic node in local-only mode.
+                        if (depth == 0) {
+                                int mode = model->state.ui.subsonic_view_mode;
+                                bool is_sub = subsonic_is_virtual(child);
+                                if ((mode == 1 && !is_sub) || (mode == 2 && is_sub)) {
+                                        child = child->next;
+                                        continue;
+                                }
+                        }
 
                         FileSystemEntry *result;
 

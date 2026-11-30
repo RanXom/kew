@@ -503,6 +503,10 @@ typedef struct
         Node *playlist_node;
         int current_at_row;
 
+        // Subsonic library view filter: 0 = local + Subsonic, 1 = Subsonic only,
+        // 2 = local only. Toggled with the toggleSubsonicView key ('e').
+        int subsonic_view_mode;
+
         int search_results_count;
         int search_visible_count;
 

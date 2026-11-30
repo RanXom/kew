@@ -619,6 +619,18 @@ UpdateResult update(Model *model, struct Msg *msg)
                 result.cmd.type = CMD_TOGGLE_ASCII;
                 break;
 
+        case MSG_TOGGLE_SUBSONIC_VIEW: {
+                static const char *labels[] = {
+                        "Library: local + Subsonic",
+                        "Library: Subsonic only",
+                        "Library: local only",
+                };
+                model->state.ui.subsonic_view_mode = (model->state.ui.subsonic_view_mode + 1) % 3;
+                set_error_message(_(labels[model->state.ui.subsonic_view_mode]));
+                set_dirty(DIRTY_LIBRARY);
+                break;
+        }
+
         case MSG_TOGGLENOTIFICATIONS:
                 model->state.settings.allowNotifications = !model->state.settings.allowNotifications;
                 c_strcpy(settings->allowNotifications,

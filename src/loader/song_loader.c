@@ -473,6 +473,32 @@ void load_meta_data(SongData *songdata)
 
         } else if (res == -1) {
 
+                // Same-basename sidecar art (e.g. <id>.jpg next to <id>.opus).
+                // Subsonic cache downloads land in one shared directory where
+                // a single folder.jpg cannot work, so the cover is fetched
+                // alongside each track at resolve time.
+                {
+                        char base[KEW_PATH_MAX];
+                        g_strlcpy(base, songdata->file_path, sizeof(base));
+                        char *dot = strrchr(base, '.');
+                        char *slash = strrchr(base, '/');
+                        if (dot && (!slash || dot > slash)) {
+                                static const char *sidecar_exts[] = {"jpg", "jpeg", "png", "webp"};
+                                for (size_t i = 0; i < sizeof(sidecar_exts) / sizeof(sidecar_exts[0]); i++) {
+                                        snprintf(dot, sizeof(base) - (size_t)(dot - base), ".%s",
+                                                 sidecar_exts[i]);
+                                        if (exists_file(base) != -1) {
+                                                c_strcpy(songdata->cover_art_path, base,
+                                                         sizeof(songdata->cover_art_path));
+                                                k_log("load_meta_data: sidecar image found: '%s'\n", base);
+                                                found_image = true;
+                                                break;
+                                        }
+                                }
+                        }
+                }
+
+                if (!found_image) {
                 get_directory_from_path(songdata->file_path, path);
                 char *tmp = NULL;
                 off_t size = 0;
@@ -522,6 +548,7 @@ void load_meta_data(SongData *songdata)
 
                         k_log("load_meta_data: no image file found, path: '%s'\n", songdata->cover_art_path);
                 }
+                } // end if (!found_image) sidecar guard
         } else {
                 add_to_cache(tmpCache, songdata->cover_art_path);
                 found_image = true;

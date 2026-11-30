@@ -5,6 +5,7 @@
 #include "../data/directorytree.h"
 
 #include <glib.h>
+#include <glib/gstdio.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -244,6 +245,50 @@ int subsonic_load_dir_children(struct FileSystemEntry *dir)
         return 0;
 }
 
+// Fetch cover art next to the cached track so the loader's sidecar check
+// finds it. Best effort: art never blocks playback.
+static void fetch_cover_sidecar(const char *song_id, const char *cached_path)
+{
+        char *err = NULL;
+        SubsonicSong *s = subsonic_get_song(&g_cfg, song_id, &err);
+        g_free(err);
+        if (!s || !s->cover_id[0]) {
+                g_free(s);
+                return;
+        }
+        // Sidecar path: same basename as the audio file, image extension.
+        char base[1024];
+        g_strlcpy(base, cached_path, sizeof(base));
+        char *dot = strrchr(base, '.');
+        char *slash = strrchr(base, '/');
+        if (!dot || (slash && dot < slash)) {
+                g_free(s);
+                return;
+        }
+        static const char *exts[] = {"jpg", "png"};
+        for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++) {
+                snprintf(dot, sizeof(base) - (size_t)(dot - base), ".%s", exts[i]);
+                if (g_file_test(base, G_FILE_TEST_IS_REGULAR)) {
+                        g_free(s);
+                        return; // already have art
+                }
+        }
+        char tmp[1024];
+        snprintf(tmp, sizeof(tmp), "%s/tmp-cover.part", g_cfg.cache_dir);
+        if (subsonic_download_cover(&g_cfg, s->cover_id, tmp) == 0) {
+                FILE *f = fopen(tmp, "rb");
+                unsigned char magic[8] = {0};
+                if (f) {
+                        (void)fread(magic, 1, sizeof(magic), f);
+                        fclose(f);
+                }
+                bool is_png = (memcmp(magic, "\x89PNG\r\n\x1a\n", 8) == 0);
+                snprintf(dot, sizeof(base) - (size_t)(dot - base), "%s", is_png ? ".png" : ".jpg");
+                rename(tmp, base);
+        }
+        g_free(s);
+}
+
 int subsonic_resolve_track(struct FileSystemEntry *e, char *out, size_t out_len)
 {
         if (!e || !e->full_path || !out || out_len == 0)
@@ -258,6 +303,7 @@ int subsonic_resolve_track(struct FileSystemEntry *e, char *out, size_t out_len)
         const char *sid = e->full_path + sizeof(SUBSONIC_SONGS_PREFIX) - 1;
         if (subsonic_ensure_cached(&g_cfg, sid, out, out_len) != 0)
                 return -1;
+        fetch_cover_sidecar(sid, out);
         // Rewrite the entry in place so dequeue, search and playlist matching
         // all see the same local path from here on.
         free(e->full_path);

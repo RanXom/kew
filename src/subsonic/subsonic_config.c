@@ -15,6 +15,19 @@ void subsonic_config_init_defaults(SubsonicConfig *cfg)
         const char *home = getenv("HOME");
         if (home)
                 snprintf(cfg->cache_dir, sizeof(cfg->cache_dir), "%s/.cache/kew/subsonic", home);
+        snprintf(cfg->view, sizeof(cfg->view), "both");
+}
+
+int subsonic_default_view_mode(void)
+{
+        SubsonicConfig cfg;
+        subsonic_config_init_defaults(&cfg);
+        subsonic_config_load(&cfg);
+        if (strcasecmp(cfg.view, "subsonic") == 0 || strcasecmp(cfg.view, "remote") == 0)
+                return 1;
+        if (strcasecmp(cfg.view, "local") == 0)
+                return 2;
+        return 0;
 }
 
 bool subsonic_config_is_complete(const SubsonicConfig *cfg)
@@ -99,6 +112,8 @@ int subsonic_config_load(SubsonicConfig *cfg)
                         cfg->cache_size_mb = atoi(val);
                 else if (strcasecmp(key, "cacheDir") == 0)
                         snprintf(cfg->cache_dir, sizeof(cfg->cache_dir), "%s", val);
+                else if (strcasecmp(key, "view") == 0)
+                        snprintf(cfg->view, sizeof(cfg->view), "%s", val);
                 else if (strcasecmp(key, "enabled") == 0)
                         cfg->enabled = (strcasecmp(val, "1") == 0 || strcasecmp(val, "true") == 0 ||
                                         strcasecmp(val, "yes") == 0);

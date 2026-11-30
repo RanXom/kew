@@ -20,11 +20,14 @@ typedef struct {
         int max_bitrate;                         // kbps, 0 = server default
         int cache_size_mb;                       // LRU budget, default 2048
         char cache_dir[512];                     // default ~/.cache/kew/subsonic
+        char view[16];                          // both | subsonic | local (library filter default)
         bool enabled;
 } SubsonicConfig;
 
 void subsonic_config_init_defaults(SubsonicConfig *cfg);
 bool subsonic_config_is_complete(const SubsonicConfig *cfg);
+// 0 = both, 1 = subsonic only, 2 = local only.
+int subsonic_default_view_mode(void);
 // Parses [subsonic] from the kewrc file. Returns 0 on success (file may
 // simply not contain the section -> enabled stays false).
 int subsonic_config_load(SubsonicConfig *cfg);

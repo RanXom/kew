@@ -6,6 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+static char *fetch_json_cached(const SubsonicConfig *cfg, const char *endpoint,
+                               const char *extra_query, const char *name);
+
 static const char *obj_str(JsonObject *o, const char *key)
 {
         return (o && json_object_has_member(o, key)) ? json_object_get_string_member(o, key) : "";
@@ -87,7 +90,7 @@ void *subsonic_get_artists(const SubsonicConfig *cfg, char **errmsg)
 {
         if (errmsg)
                 *errmsg = NULL;
-        char *body = subsonic_get_json(cfg, "getArtists", NULL);
+        char *body = fetch_json_cached(cfg, "getArtists", NULL, "artists.json");
         if (!body) {
                 if (errmsg)
                         *errmsg = g_strdup("no response (network error)");
@@ -134,10 +137,13 @@ void *subsonic_get_albums(const SubsonicConfig *cfg, const char *artist_id, char
                 char *enc = g_uri_escape_string(artist_id, NULL, FALSE);
                 char *q = g_strdup_printf("id=%s", enc);
                 g_free(enc);
-                body = subsonic_get_json(cfg, "getArtist", q);
+                char name[160];
+                snprintf(name, sizeof(name), "albums-%s.json", artist_id);
+                body = fetch_json_cached(cfg, "getArtist", q, name);
                 g_free(q);
         } else {
-                body = subsonic_get_json(cfg, "getAlbumList2", "type=alphabeticalByName&size=100");
+                body = fetch_json_cached(cfg, "getAlbumList2",
+                                         "type=alphabeticalByName&size=100", "albums-all.json");
         }
         if (!body) {
                 if (errmsg)
@@ -236,7 +242,9 @@ void *subsonic_get_songs(const SubsonicConfig *cfg, const char *album_id, char *
         char *enc = g_uri_escape_string(album_id, NULL, FALSE);
         char *q = g_strdup_printf("id=%s", enc);
         g_free(enc);
-        char *body = subsonic_get_json(cfg, "getAlbum", q);
+        char cname[160];
+        snprintf(cname, sizeof(cname), "songs-%s.json", album_id);
+        char *body = fetch_json_cached(cfg, "getAlbum", q, cname);
         g_free(q);
         if (!body) {
                 if (errmsg)
@@ -400,6 +408,130 @@ int subsonic_download_track(const SubsonicConfig *cfg, const char *song_id, cons
                 return -1;
         }
         return 0;
+}
+
+// ---- metadata cache implementation -------------------------------------
+
+static void meta_path(const SubsonicConfig *cfg, const char *name, char *out, size_t n)
+{
+        snprintf(out, n, "%s/meta/%s", cfg->cache_dir, name);
+}
+
+static void ensure_meta_dir(const SubsonicConfig *cfg)
+{
+        char dir[1024];
+        snprintf(dir, sizeof(dir), "%s/meta", cfg->cache_dir);
+        char *cmd = g_strdup_printf("mkdir -p '%s'", dir);
+        (void)system(cmd);
+        g_free(cmd);
+}
+
+static char *read_file_all(const char *path)
+{
+        FILE *f = fopen(path, "rb");
+        if (!f)
+                return NULL;
+        fseek(f, 0, SEEK_END);
+        long sz = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (sz <= 0) {
+                fclose(f);
+                return NULL;
+        }
+        char *buf = g_malloc((gsize)sz + 1);
+        size_t got = fread(buf, 1, (size_t)sz, f);
+        fclose(f);
+        buf[got] = '\0';
+        return buf;
+}
+
+char *subsonic_meta_get_cached(const SubsonicConfig *cfg, const char *name)
+{
+        char path[1024];
+        meta_path(cfg, name, path, sizeof(path));
+        return read_file_all(path);
+}
+
+void subsonic_meta_put(const SubsonicConfig *cfg, const char *name, const char *body)
+{
+        if (!body || !body[0])
+                return;
+        ensure_meta_dir(cfg);
+        char path[1024];
+        meta_path(cfg, name, path, sizeof(path));
+        FILE *f = fopen(path, "wb");
+        if (!f)
+                return;
+        fwrite(body, 1, strlen(body), f);
+        fclose(f);
+}
+
+void subsonic_meta_invalidate(const SubsonicConfig *cfg)
+{
+        char dir[1024];
+        snprintf(dir, sizeof(dir), "%s/meta", cfg->cache_dir);
+        char *cmd = g_strdup_printf(
+            "find '%s' -maxdepth 1 -type f ! -name lastscan -delete 2>/dev/null", dir);
+        (void)system(cmd);
+        g_free(cmd);
+}
+
+char *subsonic_get_scan_token(const SubsonicConfig *cfg)
+{
+        char *body = subsonic_get_json(cfg, "getScanStatus", NULL);
+        if (!body)
+                return NULL;
+        char *p = strstr(body, "\"lastScan\"");
+        char *token = NULL;
+        if (p) {
+                p = strchr(p, ':');
+                if (p) {
+                        p++;
+                        while (*p == ' ' || *p == '"')
+                                p++;
+                        char *end = p;
+                        while (*end && *end != '"' && *end != '}' && *end != ',')
+                                end++;
+                        if (end > p)
+                                token = g_strndup(p, (gsize)(end - p));
+                }
+        }
+        g_free(body);
+        return token;
+}
+
+char *subsonic_meta_get_stored_scan(const SubsonicConfig *cfg)
+{
+        char path[1024];
+        meta_path(cfg, "lastscan", path, sizeof(path));
+        return read_file_all(path);
+}
+
+void subsonic_meta_set_stored_scan(const SubsonicConfig *cfg, const char *token)
+{
+        if (!token)
+                return;
+        ensure_meta_dir(cfg);
+        char path[1024];
+        meta_path(cfg, "lastscan", path, sizeof(path));
+        FILE *f = fopen(path, "wb");
+        if (!f)
+                return;
+        fputs(token, f);
+        fclose(f);
+}
+
+// Fetch a browse endpoint through the cache. name is the cache file name.
+static char *fetch_json_cached(const SubsonicConfig *cfg, const char *endpoint,
+                               const char *extra_query, const char *name)
+{
+        char *cached = subsonic_meta_get_cached(cfg, name);
+        if (cached)
+                return cached;
+        char *body = subsonic_get_json(cfg, endpoint, extra_query);
+        if (body)
+                subsonic_meta_put(cfg, name, body);
+        return body;
 }
 
 int subsonic_ping(const SubsonicConfig *cfg, char **errmsg)

@@ -44,6 +44,20 @@ char *subsonic_get_json(const SubsonicConfig *cfg, const char *endpoint, const c
 int subsonic_download_track(const SubsonicConfig *cfg, const char *song_id, const char *dest_path);
 // Download cover art. Returns 0 on success (missing art is not fatal).
 int subsonic_download_cover(const SubsonicConfig *cfg, const char *cover_id, const char *dest_path);
+// ---- response metadata cache -------------------------------------------
+// Browse responses (artists / albums / songs) are cached as raw JSON under
+// <cacheDir>/meta so expansions are instant on later sessions. Validity is
+// keyed on the server's scan counter (getScanStatus.lastScan): when it
+// changes, the cache is discarded and levels refetch on demand.
+char *subsonic_meta_get_cached(const SubsonicConfig *cfg, const char *name);
+void subsonic_meta_put(const SubsonicConfig *cfg, const char *name, const char *body);
+void subsonic_meta_invalidate(const SubsonicConfig *cfg);
+// Server scan token (Navidrome returns an ISO-8601 string for lastScan, so it
+// is treated as an opaque fingerprint, not a number). NULL when unavailable.
+char *subsonic_get_scan_token(const SubsonicConfig *cfg);
+char *subsonic_meta_get_stored_scan(const SubsonicConfig *cfg);
+void subsonic_meta_set_stored_scan(const SubsonicConfig *cfg, const char *token);
+
 // Ping the server. Returns 0 if status==ok, else -1. On failure and errmsg
 // non-NULL, *errmsg is set to a malloc'd message (caller frees).
 int subsonic_ping(const SubsonicConfig *cfg, char **errmsg);

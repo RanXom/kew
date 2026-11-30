@@ -18,6 +18,7 @@ static void print_usage(void)
         printf("  kew subsonic play <song-id>     Download (LRU cache) and play\n");
         printf("  kew subsonic album <album-id>   Download whole album, play as playlist\n");
         printf("  kew subsonic cover <song-id>    Fetch cover art to cache, print path\n");
+        printf("  kew subsonic refresh           Drop cached metadata, refetch next use\n");
 }
 
 static const char *kewrc_path(void)
@@ -303,6 +304,17 @@ int subsonic_cli_main(int *argcp, char ***argvp)
                         return 1;
                 }
                 return cmd_album(&cfg, argcp, argvp, argv[3]);
+        }
+
+        if (strcmp(cmd, "refresh") == 0) {
+                subsonic_meta_invalidate(&cfg);
+                char *s = subsonic_get_scan_token(&cfg);
+                if (s)
+                        subsonic_meta_set_stored_scan(&cfg, s);
+                printf("subsonic: metadata cache cleared%s\n",
+                       s ? " (scan token updated)" : "");
+                g_free(s);
+                return 0;
         }
 
         if (strcmp(cmd, "cover") == 0) {

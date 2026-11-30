@@ -6,6 +6,7 @@
 
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -112,11 +113,42 @@ static const char *audio_ext(void)
         return "opus";
 }
 
+// Runs once per process: compares the server's scan counter with the one
+// stored alongside the metadata cache. A change means the library moved on,
+// so the cached browse responses are dropped and levels refetch on demand.
+// Deliberately off the main thread: it costs one HTTP round trip.
+static void *validate_cache_thread(void *arg)
+{
+        (void)arg;
+        char *server = subsonic_get_scan_token(&g_cfg);
+        if (!server)
+                return NULL;
+        char *stored = subsonic_meta_get_stored_scan(&g_cfg);
+        if (stored && g_strcmp0(server, stored) != 0)
+                subsonic_meta_invalidate(&g_cfg); // stale: levels refetch lazily
+        subsonic_meta_set_stored_scan(&g_cfg, server);
+        g_free(stored);
+        g_free(server);
+        return NULL;
+}
+
+static void start_cache_validation(void)
+{
+        static bool started = false;
+        if (started)
+                return;
+        started = true;
+        pthread_t t;
+        if (pthread_create(&t, NULL, validate_cache_thread, NULL) == 0)
+                pthread_detach(t);
+}
+
 struct FileSystemEntry *subsonic_build_tree(void)
 {
         ensure_cfg();
         if (!subsonic_config_is_complete(&g_cfg))
                 return NULL;
+        start_cache_validation();
 
         char *err = NULL;
         GPtrArray *artists = subsonic_get_artists(&g_cfg, &err);

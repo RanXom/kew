@@ -11,6 +11,18 @@
 
 typedef struct {
         char id[64];
+        char name[256];
+} SubsonicArtist;
+
+typedef struct {
+        char id[64];
+        char name[256];
+        char artist[256];
+        int song_count;
+} SubsonicAlbum;
+
+typedef struct {
+        char id[64];
         char title[256];
         char artist[256];
         char album[256];
@@ -18,6 +30,11 @@ typedef struct {
         int duration_secs;
         char cover_id[64];
 } SubsonicSong;
+
+// Frees a GPtrArray of SubsonicArtist*/Album*/Song* (with g_free on elements).
+void subsonic_free_artists(void *array);
+void subsonic_free_albums(void *array);
+void subsonic_free_songs(void *array);
 
 // Auth: builds u/t/s/v/c/f params. Caller must free returned string.
 char *subsonic_auth_params(const SubsonicConfig *cfg);
@@ -30,5 +47,10 @@ int subsonic_download_cover(const SubsonicConfig *cfg, const char *cover_id, con
 // Ping the server. Returns 0 if status==ok, else -1. On failure and errmsg
 // non-NULL, *errmsg is set to a malloc'd message (caller frees).
 int subsonic_ping(const SubsonicConfig *cfg, char **errmsg);
+// Browse helpers. Each returns a GPtrArray of heap structs (free with the
+// matching subsonic_free_*), or NULL on error (errmsg set when non-NULL).
+void *subsonic_get_artists(const SubsonicConfig *cfg, char **errmsg);
+void *subsonic_get_albums(const SubsonicConfig *cfg, const char *artist_id, char **errmsg);
+void *subsonic_get_songs(const SubsonicConfig *cfg, const char *album_id, char **errmsg);
 
 #endif

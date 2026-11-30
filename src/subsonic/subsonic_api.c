@@ -1,9 +1,236 @@
 #include "subsonic_api.h"
 #include <curl/curl.h>
 #include <glib.h>
+#include <json-glib/json-glib.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static const char *obj_str(JsonObject *o, const char *key)
+{
+        return (o && json_object_has_member(o, key)) ? json_object_get_string_member(o, key) : "";
+}
+
+static int obj_int(JsonObject *o, const char *key)
+{
+        return (o && json_object_has_member(o, key)) ? (int)json_object_get_int_member(o, key) : 0;
+}
+
+static JsonObject *response_obj(const char *body, JsonParser **out_parser, char **errmsg)
+{
+        JsonParser *p = json_parser_new();
+        GError *err = NULL;
+        if (!json_parser_load_from_data(p, body, -1, &err)) {
+                if (errmsg)
+                        *errmsg = g_strdup_printf("bad json: %s", err ? err->message : "parse error");
+                g_clear_error(&err);
+                g_object_unref(p);
+                return NULL;
+        }
+        JsonNode *root = json_parser_get_root(p);
+        if (!root || !JSON_NODE_HOLDS_OBJECT(root)) {
+                if (errmsg)
+                        *errmsg = g_strdup("bad json: no object");
+                g_object_unref(p);
+                return NULL;
+        }
+        JsonObject *top = json_node_get_object(root);
+        if (!json_object_has_member(top, "subsonic-response")) {
+                if (errmsg)
+                        *errmsg = g_strdup("bad response: no subsonic-response");
+                g_object_unref(p);
+                return NULL;
+        }
+        JsonObject *resp = json_object_get_object_member(top, "subsonic-response");
+        if (g_strcmp0(obj_str(resp, "status"), "ok") != 0) {
+                if (errmsg) {
+                        if (json_object_has_member(resp, "error")) {
+                                JsonObject *e = json_object_get_object_member(resp, "error");
+                                *errmsg = g_strdup_printf("server error %d: %s", obj_int(e, "code"),
+                                                         obj_str(e, "message"));
+                        } else {
+                                *errmsg = g_strdup("server returned non-ok status");
+                        }
+                }
+                g_object_unref(p);
+                return NULL;
+        }
+        *out_parser = p; // caller unrefs; resp points into it
+        return resp;
+}
+
+void subsonic_free_artists(void *array)
+{
+        GPtrArray *a = array;
+        if (!a)
+                return;
+        g_ptr_array_free(a, TRUE); // elements are plain structs, free func set at creation
+}
+
+void subsonic_free_albums(void *array)
+{
+        GPtrArray *a = array;
+        if (!a)
+                return;
+        g_ptr_array_free(a, TRUE);
+}
+
+void subsonic_free_songs(void *array)
+{
+        GPtrArray *a = array;
+        if (!a)
+                return;
+        g_ptr_array_free(a, TRUE);
+}
+
+void *subsonic_get_artists(const SubsonicConfig *cfg, char **errmsg)
+{
+        if (errmsg)
+                *errmsg = NULL;
+        char *body = subsonic_get_json(cfg, "getArtists", NULL);
+        if (!body) {
+                if (errmsg)
+                        *errmsg = g_strdup("no response (network error)");
+                return NULL;
+        }
+        JsonParser *p = NULL;
+        JsonObject *resp = response_obj(body, &p, errmsg);
+        g_free(body);
+        if (!resp)
+                return NULL;
+        GPtrArray *out = g_ptr_array_new_with_free_func(g_free);
+        if (json_object_has_member(resp, "artists")) {
+                JsonObject *artists = json_object_get_object_member(resp, "artists");
+                if (json_object_has_member(artists, "index")) {
+                        JsonArray *idx = json_object_get_array_member(artists, "index");
+                        for (guint i = 0; i < json_array_get_length(idx); i++) {
+                                JsonObject *e = json_array_get_object_element(idx, i);
+                                if (!json_object_has_member(e, "artist"))
+                                        continue;
+                                JsonArray *al = json_object_get_array_member(e, "artist");
+                                for (guint j = 0; j < json_array_get_length(al); j++) {
+                                        JsonObject *a = json_array_get_object_element(al, j);
+                                        SubsonicArtist *s = g_new0(SubsonicArtist, 1);
+                                        g_strlcpy(s->id, obj_str(a, "id"), sizeof(s->id));
+                                        g_strlcpy(s->name, obj_str(a, "name"), sizeof(s->name));
+                                        if (s->id[0])
+                                                g_ptr_array_add(out, s);
+                                        else
+                                                g_free(s);
+                                }
+                        }
+                }
+        }
+        g_object_unref(p);
+        return out;
+}
+
+void *subsonic_get_albums(const SubsonicConfig *cfg, const char *artist_id, char **errmsg)
+{
+        if (errmsg)
+                *errmsg = NULL;
+        char *body = NULL;
+        if (artist_id && artist_id[0]) {
+                char *enc = g_uri_escape_string(artist_id, NULL, FALSE);
+                char *q = g_strdup_printf("id=%s", enc);
+                g_free(enc);
+                body = subsonic_get_json(cfg, "getArtist", q);
+                g_free(q);
+        } else {
+                body = subsonic_get_json(cfg, "getAlbumList2", "type=alphabeticalByName&size=100");
+        }
+        if (!body) {
+                if (errmsg)
+                        *errmsg = g_strdup("no response (network error)");
+                return NULL;
+        }
+        JsonParser *p = NULL;
+        JsonObject *resp = response_obj(body, &p, errmsg);
+        g_free(body);
+        if (!resp)
+                return NULL;
+        GPtrArray *out = g_ptr_array_new_with_free_func(g_free);
+        const char *wrap = (artist_id && artist_id[0]) ? NULL : "albumList2";
+        JsonArray *arr = NULL;
+        if (wrap) {
+                if (json_object_has_member(resp, wrap)) {
+                        JsonObject *w = json_object_get_object_member(resp, wrap);
+                        if (json_object_has_member(w, "album"))
+                                arr = json_object_get_array_member(w, "album");
+                }
+        } else if (json_object_has_member(resp, "artist") &&
+                   json_object_has_member(json_object_get_object_member(resp, "artist"), "album")) {
+                arr = json_object_get_array_member(json_object_get_object_member(resp, "artist"), "album");
+        }
+        if (arr) {
+                for (guint i = 0; i < json_array_get_length(arr); i++) {
+                        JsonObject *a = json_array_get_object_element(arr, i);
+                        SubsonicAlbum *s = g_new0(SubsonicAlbum, 1);
+                        g_strlcpy(s->id, obj_str(a, "id"), sizeof(s->id));
+                        g_strlcpy(s->name, obj_str(a, "name"), sizeof(s->name));
+                        if (!s->name[0])
+                                g_strlcpy(s->name, obj_str(a, "title"), sizeof(s->name));
+                        g_strlcpy(s->artist, obj_str(a, "artist"), sizeof(s->artist));
+                        s->song_count = obj_int(a, "songCount");
+                        if (s->id[0])
+                                g_ptr_array_add(out, s);
+                        else
+                                g_free(s);
+                }
+        }
+        g_object_unref(p);
+        return out;
+}
+
+void *subsonic_get_songs(const SubsonicConfig *cfg, const char *album_id, char **errmsg)
+{
+        if (errmsg)
+                *errmsg = NULL;
+        if (!album_id || !album_id[0]) {
+                if (errmsg)
+                        *errmsg = g_strdup("album id required");
+                return NULL;
+        }
+        char *enc = g_uri_escape_string(album_id, NULL, FALSE);
+        char *q = g_strdup_printf("id=%s", enc);
+        g_free(enc);
+        char *body = subsonic_get_json(cfg, "getAlbum", q);
+        g_free(q);
+        if (!body) {
+                if (errmsg)
+                        *errmsg = g_strdup("no response (network error)");
+                return NULL;
+        }
+        JsonParser *p = NULL;
+        JsonObject *resp = response_obj(body, &p, errmsg);
+        g_free(body);
+        if (!resp)
+                return NULL;
+        GPtrArray *out = g_ptr_array_new_with_free_func(g_free);
+        if (json_object_has_member(resp, "album")) {
+                JsonObject *al = json_object_get_object_member(resp, "album");
+                if (json_object_has_member(al, "song")) {
+                        JsonArray *arr = json_object_get_array_member(al, "song");
+                        for (guint i = 0; i < json_array_get_length(arr); i++) {
+                                JsonObject *e = json_array_get_object_element(arr, i);
+                                SubsonicSong *s = g_new0(SubsonicSong, 1);
+                                g_strlcpy(s->id, obj_str(e, "id"), sizeof(s->id));
+                                g_strlcpy(s->title, obj_str(e, "title"), sizeof(s->title));
+                                g_strlcpy(s->artist, obj_str(e, "artist"), sizeof(s->artist));
+                                g_strlcpy(s->album, obj_str(e, "album"), sizeof(s->album));
+                                s->track_number = obj_int(e, "track");
+                                s->duration_secs = obj_int(e, "duration");
+                                g_strlcpy(s->cover_id, obj_str(e, "coverArt"), sizeof(s->cover_id));
+                                if (s->id[0])
+                                        g_ptr_array_add(out, s);
+                                else
+                                        g_free(s);
+                        }
+                }
+        }
+        g_object_unref(p);
+        return out;
+}
 
 static size_t write_mem_cb(void *contents, size_t size, size_t nmemb, void *userp)
 {

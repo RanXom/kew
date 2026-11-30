@@ -996,12 +996,13 @@ int main(int argc, char *argv[])
         show_version_and_exit(argc, argv);
         set_path_and_exit(argc, argv);
         {
-                int sub_rc = subsonic_cli_main(argc, argv);
+                int sub_rc = subsonic_cli_main(&argc, argv);
                 if (sub_rc != -1) {
                         k_log_shutdown();
                         model_shutdown();
                         exit(sub_rc);
                 }
+                // subsonic play rewrites argv to `play <cached>` and returns -1
         }
         restart_if_already_running(argv);
         settings_init(&model->settings);

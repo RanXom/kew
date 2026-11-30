@@ -52,5 +52,7 @@ int subsonic_ping(const SubsonicConfig *cfg, char **errmsg);
 void *subsonic_get_artists(const SubsonicConfig *cfg, char **errmsg);
 void *subsonic_get_albums(const SubsonicConfig *cfg, const char *artist_id, char **errmsg);
 void *subsonic_get_songs(const SubsonicConfig *cfg, const char *album_id, char **errmsg);
+// Fetch a single song (getSong). Returns heap SubsonicSong or NULL.
+SubsonicSong *subsonic_get_song(const SubsonicConfig *cfg, const char *song_id, char **errmsg);
 
 #endif

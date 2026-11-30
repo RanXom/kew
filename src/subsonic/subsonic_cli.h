@@ -7,8 +7,9 @@
 #ifndef SUBSONIC_CLI_H
 #define SUBSONIC_CLI_H
 
-// Returns -1 if argv is not a subsonic command OR if play succeeded and argv
-// was rewritten (caller continues normal startup). Else the exit code.
-int subsonic_cli_main(int *argc, char *argv[]);
+// Returns -1 if argv is not a subsonic command OR if play/album succeeded and
+// argv was rewritten to `play <cached...>` (caller continues normal startup
+// with the new argv). Else the exit code.
+int subsonic_cli_main(int *argc, char ***argv);
 
 #endif

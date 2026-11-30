@@ -16,6 +16,8 @@ static void print_usage(void)
         printf("  kew subsonic albums [artist-id]  List albums (all or by artist)\n");
         printf("  kew subsonic songs <album-id>   List tracks in an album\n");
         printf("  kew subsonic play <song-id>     Download (LRU cache) and play\n");
+        printf("  kew subsonic album <album-id>   Download whole album, play as playlist\n");
+        printf("  kew subsonic cover <song-id>    Fetch cover art to cache, print path\n");
 }
 
 static const char *kewrc_path(void)
@@ -49,6 +51,17 @@ static void print_config(const SubsonicConfig *cfg)
         printf("  cacheDir     = %s\n", cfg->cache_dir);
 }
 
+#define SUBSONIC_MAX_TRACKS 512
+static char album_paths[SUBSONIC_MAX_TRACKS][1024];
+static char *album_argv[SUBSONIC_MAX_TRACKS + 3];
+
+static int track_cmp(const void *a, const void *b)
+{
+        const SubsonicSong *x = *(SubsonicSong *const *)a;
+        const SubsonicSong *y = *(SubsonicSong *const *)b;
+        return x->track_number - y->track_number;
+}
+
 static const char *ext_for(const SubsonicConfig *cfg)
 {
         if (g_strcmp0(cfg->format, "mp3") == 0)
@@ -58,48 +71,161 @@ static const char *ext_for(const SubsonicConfig *cfg)
         return "opus";
 }
 
-// kew subsonic play <id>: ensure cached, rewrite argv to `play <path>`.
-static int cmd_play(SubsonicConfig *cfg, int *argc, char *argv[], const char *song_id)
+// Ensure a song is cached. Returns cached path in out (static per call index).
+static const char *ensure_cached(SubsonicConfig *cfg, const char *song_id, int slot)
 {
-        static char cached[1024];
-        if (subsonic_cache_lookup(cfg, song_id, cached, sizeof(cached))) {
-                printf("subsonic: cache hit %s\n", cached);
-        } else {
-                char tmp[1024];
-                snprintf(tmp, sizeof(tmp), "%s/tmp-%s.part", cfg->cache_dir, song_id);
-                // ensure dir exists
-                {
-                        char dir[1024];
-                        snprintf(dir, sizeof(dir), "%s", cfg->cache_dir);
-                        char *cmd = g_strdup_printf("mkdir -p '%s'", dir);
-                        (void)system(cmd);
-                        g_free(cmd);
-                }
-                printf("subsonic: downloading %s ...\n", song_id);
-                fflush(stdout);
-                if (subsonic_download_track(cfg, song_id, tmp) != 0) {
-                        printf("subsonic: download failed\n");
-                        return 1;
-                }
-                if (subsonic_cache_store(cfg, song_id, tmp, ext_for(cfg)) != 0) {
-                        printf("subsonic: cache store failed\n");
-                        return 1;
-                }
-                if (!subsonic_cache_lookup(cfg, song_id, cached, sizeof(cached))) {
-                        printf("subsonic: cache lookup failed after store\n");
-                        return 1;
-                }
-                printf("subsonic: cached %s\n", cached);
+        static char cached[SUBSONIC_MAX_TRACKS][1024];
+        if (slot < 0 || slot >= SUBSONIC_MAX_TRACKS)
+                return NULL;
+        if (subsonic_cache_lookup(cfg, song_id, cached[slot], sizeof(cached[slot])))
+                return cached[slot];
+        char tmp[1024];
+        snprintf(tmp, sizeof(tmp), "%s/tmp-%s.part", cfg->cache_dir, song_id);
+        {
+                char *cmd = g_strdup_printf("mkdir -p '%s'", cfg->cache_dir);
+                (void)system(cmd);
+                g_free(cmd);
         }
+        if (subsonic_download_track(cfg, song_id, tmp) != 0)
+                return NULL;
+        if (subsonic_cache_store(cfg, song_id, tmp, ext_for(cfg)) != 0)
+                return NULL;
+        if (!subsonic_cache_lookup(cfg, song_id, cached[slot], sizeof(cached[slot])))
+                return NULL;
+        return cached[slot];
+}
+
+// kew subsonic play <id>: ensure cached, rewrite argv to `play <path>`.
+static int cmd_play(SubsonicConfig *cfg, int *argc, char ***argv, const char *song_id)
+{
+        char **av = *argv;
+        const char *cached = ensure_cached(cfg, song_id, 0);
+        if (!cached) {
+                printf("subsonic: download failed\n");
+                return 1;
+        }
+        printf("subsonic: cached %s\n", cached);
         // Rewrite argv so normal startup plays the file: kew play <cached>
-        argv[1] = (char *)"play";
-        argv[2] = cached;
+        av[1] = (char *)"play";
+        av[2] = (char *)cached;
         *argc = 3;
         return -1;
 }
 
-int subsonic_cli_main(int *argcp, char *argv[])
+// kew subsonic album <album-id>: download all tracks, play as playlist.
+static int cmd_album(SubsonicConfig *cfg, int *argc, char ***argv, const char *album_id)
 {
+        char *err = NULL;
+        GPtrArray *songs = subsonic_get_songs(cfg, album_id, &err);
+        if (!songs) {
+                printf("subsonic album: FAILED: %s\n", err ? err : "?");
+                g_free(err);
+                return 1;
+        }
+        if (songs->len == 0) {
+                printf("subsonic album: no tracks\n");
+                subsonic_free_songs(songs);
+                return 1;
+        }
+        if (songs->len > SUBSONIC_MAX_TRACKS) {
+                printf("subsonic album: too many tracks (%u, max %d)\n", songs->len,
+                       SUBSONIC_MAX_TRACKS);
+                subsonic_free_songs(songs);
+                return 1;
+        }
+        g_ptr_array_sort(songs, track_cmp);
+        char **av = *argv;
+        album_argv[0] = av[0];
+        album_argv[1] = (char *)"play";
+        unsigned n = 0;
+        for (guint i = 0; i < songs->len; i++) {
+                SubsonicSong *s = songs->pdata[i];
+                printf("[%u/%u] %s ...\n", i + 1, songs->len, s->title);
+                fflush(stdout);
+                const char *cached = ensure_cached(cfg, s->id, (int)i);
+                if (!cached) {
+                        printf("subsonic album: download failed for %s (%s)\n", s->title, s->id);
+                        subsonic_free_songs(songs);
+                        return 1;
+                }
+                g_strlcpy(album_paths[n], cached, sizeof(album_paths[n]));
+                album_argv[2 + n] = album_paths[n];
+                n++;
+        }
+        album_argv[2 + n] = NULL;
+        subsonic_free_songs(songs);
+        *argv = album_argv;
+        *argc = (int)(2 + n);
+        printf("subsonic album: %u tracks cached, playing\n", n);
+        return -1;
+}
+
+// kew subsonic cover <song-id>: fetch cover art into cache/covers, print path.
+static int cmd_cover(SubsonicConfig *cfg, const char *song_id)
+{
+        char *err = NULL;
+        SubsonicSong *s = subsonic_get_song(cfg, song_id, &err);
+        if (!s) {
+                printf("subsonic cover: FAILED: %s\n", err ? err : "?");
+                g_free(err);
+                return 1;
+        }
+        if (!s->cover_id[0]) {
+                printf("subsonic cover: no cover art for %s\n", s->title);
+                g_free(s);
+                return 1;
+        }
+        char dir[1024], dest[1024];
+        snprintf(dir, sizeof(dir), "%s/covers", cfg->cache_dir);
+        char *mk = g_strdup_printf("mkdir -p '%s'", dir);
+        (void)system(mk);
+        g_free(mk);
+        char safe[128];
+        size_t j = 0;
+        for (size_t i = 0; s->cover_id[i] && j + 1 < sizeof(safe); i++) {
+                char c = s->cover_id[i];
+                if (g_ascii_isalnum(c) || c == '-' || c == '_')
+                        safe[j++] = c;
+        }
+        safe[j] = '\0';
+        // Navidrome serves PNG bytes regardless of endpoint; sniff magic.
+        char dest_png[1024], dest_jpg[1024];
+        snprintf(dest_png, sizeof(dest_png), "%s/%s.png", dir, safe[0] ? safe : "cover");
+        snprintf(dest_jpg, sizeof(dest_jpg), "%s/%s.jpg", dir, safe[0] ? safe : "cover");
+        if (g_file_test(dest_png, G_FILE_TEST_IS_REGULAR)) {
+                printf("%s\n", dest_png);
+        } else if (g_file_test(dest_jpg, G_FILE_TEST_IS_REGULAR)) {
+                printf("%s\n", dest_jpg);
+        } else {
+                char tmp[1024];
+                snprintf(tmp, sizeof(tmp), "%s/tmp-cover.part", dir);
+                if (subsonic_download_cover(cfg, s->cover_id, tmp) != 0) {
+                        printf("subsonic cover: download failed\n");
+                        g_free(s);
+                        return 1;
+                }
+                FILE *f = fopen(tmp, "rb");
+                unsigned char magic[8] = {0};
+                if (f) {
+                        (void)fread(magic, 1, sizeof(magic), f);
+                        fclose(f);
+                }
+                bool is_png = (memcmp(magic, "\x89PNG\r\n\x1a\n", 8) == 0);
+                snprintf(dest, sizeof(dest), "%s", is_png ? dest_png : dest_jpg);
+                if (rename(tmp, dest) != 0) {
+                        printf("subsonic cover: store failed\n");
+                        g_free(s);
+                        return 1;
+                }
+                printf("%s\n", dest);
+        }
+        g_free(s);
+        return 0;
+}
+
+int subsonic_cli_main(int *argcp, char ***argvp)
+{
+        char **argv = *argvp;
         int argc = *argcp;
         if (argc < 3 || strcmp(argv[1], "subsonic") != 0)
                 return -1;
@@ -202,7 +328,23 @@ int subsonic_cli_main(int *argcp, char *argv[])
                         printf("usage: kew subsonic play <song-id>\n");
                         return 1;
                 }
-                return cmd_play(&cfg, argcp, argv, argv[3]);
+                return cmd_play(&cfg, argcp, argvp, argv[3]);
+        }
+
+        if (strcmp(cmd, "album") == 0) {
+                if (argc < 4) {
+                        printf("usage: kew subsonic album <album-id>\n");
+                        return 1;
+                }
+                return cmd_album(&cfg, argcp, argvp, argv[3]);
+        }
+
+        if (strcmp(cmd, "cover") == 0) {
+                if (argc < 4) {
+                        printf("usage: kew subsonic cover <song-id>\n");
+                        return 1;
+                }
+                return cmd_cover(&cfg, argv[3]);
         }
 
         print_usage();

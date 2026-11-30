@@ -182,6 +182,48 @@ void *subsonic_get_albums(const SubsonicConfig *cfg, const char *artist_id, char
         return out;
 }
 
+SubsonicSong *subsonic_get_song(const SubsonicConfig *cfg, const char *song_id, char **errmsg)
+{
+        if (errmsg)
+                *errmsg = NULL;
+        if (!song_id || !song_id[0]) {
+                if (errmsg)
+                        *errmsg = g_strdup("song id required");
+                return NULL;
+        }
+        char *enc = g_uri_escape_string(song_id, NULL, FALSE);
+        char *q = g_strdup_printf("id=%s", enc);
+        g_free(enc);
+        char *body = subsonic_get_json(cfg, "getSong", q);
+        g_free(q);
+        if (!body) {
+                if (errmsg)
+                        *errmsg = g_strdup("no response (network error)");
+                return NULL;
+        }
+        JsonParser *p = NULL;
+        JsonObject *resp = response_obj(body, &p, errmsg);
+        g_free(body);
+        if (!resp)
+                return NULL;
+        SubsonicSong *s = NULL;
+        if (json_object_has_member(resp, "song")) {
+                JsonObject *e = json_object_get_object_member(resp, "song");
+                s = g_new0(SubsonicSong, 1);
+                g_strlcpy(s->id, obj_str(e, "id"), sizeof(s->id));
+                g_strlcpy(s->title, obj_str(e, "title"), sizeof(s->title));
+                g_strlcpy(s->artist, obj_str(e, "artist"), sizeof(s->artist));
+                g_strlcpy(s->album, obj_str(e, "album"), sizeof(s->album));
+                s->track_number = obj_int(e, "track");
+                s->duration_secs = obj_int(e, "duration");
+                g_strlcpy(s->cover_id, obj_str(e, "coverArt"), sizeof(s->cover_id));
+        } else if (errmsg) {
+                *errmsg = g_strdup("no song in response");
+        }
+        g_object_unref(p);
+        return s;
+}
+
 void *subsonic_get_songs(const SubsonicConfig *cfg, const char *album_id, char **errmsg)
 {
         if (errmsg)

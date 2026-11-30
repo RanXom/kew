@@ -40,6 +40,11 @@ bool subsonic_is_virtual(const struct FileSystemEntry *e)
                strncmp(e->full_path, SUBSONIC_ROOT_PATH, sizeof(SUBSONIC_ROOT_PATH) - 1) == 0;
 }
 
+bool subsonic_is_root(const struct FileSystemEntry *e)
+{
+        return e && e->full_path && strcmp(e->full_path, SUBSONIC_ROOT_PATH) == 0;
+}
+
 bool subsonic_is_unloaded_dir(const struct FileSystemEntry *e)
 {
         if (!e || !e->is_directory || e->children)
@@ -120,7 +125,7 @@ struct FileSystemEntry *subsonic_build_tree(void)
                 return NULL;
         }
 
-        FileSystemEntry *root = new_entry("Subsonic", 1, NULL);
+        FileSystemEntry *root = new_entry("Aether", 1, NULL);
         if (!root) {
                 subsonic_free_artists(artists);
                 return NULL;

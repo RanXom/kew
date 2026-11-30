@@ -34,6 +34,8 @@ void subsonic_reattach_library(struct FileSystemEntry *library, struct FileSyste
 // Scheme helpers.
 bool subsonic_is_virtual(const struct FileSystemEntry *e);
 bool subsonic_is_unloaded_dir(const struct FileSystemEntry *e);
+// True when e is the Subsonic library root itself ("Aether").
+bool subsonic_is_root(const struct FileSystemEntry *e);
 
 // Fetch children for an unloaded virtual dir (albums or songs). 0 ok, -1 fail.
 int subsonic_load_dir_children(struct FileSystemEntry *dir);

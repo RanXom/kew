@@ -621,8 +621,8 @@ UpdateResult update(Model *model, struct Msg *msg)
 
         case MSG_TOGGLE_SUBSONIC_VIEW: {
                 static const char *labels[] = {
-                        "Library: local + Subsonic",
-                        "Library: Subsonic only",
+                        "Library: local + Aether",
+                        "Library: Aether only",
                         "Library: local only",
                 };
                 model->state.ui.subsonic_view_mode = (model->state.ui.subsonic_view_mode + 1) % 3;

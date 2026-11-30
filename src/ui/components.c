@@ -536,11 +536,13 @@ static FileSystemEntry *component_library_helper_render_node(const Model *model,
                         if (*first == NULL)
                                 *first = entry;
 
-                        // Extra indent for deep nesting
-                        if (depth >= 2)
-                                extra_indent += 2;
-
-                        extra_indent += (depth - 2 <= 0) ? 0 : depth - 2;
+                        // Tree indent with │ spines: 4 cells per level above the
+                        // top level, so nested rows line up under their parent.
+                        // (Ancestor continuation is drawn over the padding below.)
+                        if (depth >= 1)
+                                extra_indent = (depth - 1) * 4;
+                        else
+                                extra_indent = 0;
                         int draw_col = region.col;
                         CellStyle item_style = cell_style_plain();
 
@@ -557,6 +559,18 @@ static FileSystemEntry *component_library_helper_render_node(const Model *model,
                                  extra_indent, "");
 
                         draw_buffer_set_string(buf, draw_row, draw_col, empty_space, item_style);
+
+                        // │ spine: one per ancestor level that has following siblings.
+                        if (depth >= 2) {
+                                FileSystemEntry *anc = entry;
+                                for (int lvl = depth - 1; lvl >= 1; lvl--) {
+                                        anc = anc->parent;
+                                        if (anc && anc->next)
+                                                draw_buffer_set_string(buf, draw_row,
+                                                                       draw_col + (lvl - 1) * 4,
+                                                                       "│", item_style);
+                                }
+                        }
 
                         const char *prefix = entry->is_enqueued
                                                  ? (entry->is_directory ? "*  " : " * ") : "   ";
@@ -637,11 +651,33 @@ static FileSystemEntry *component_library_helper_render_node(const Model *model,
 
                         // Directory
                         if (entry->is_directory) {
-
-                                if (depth == 1) {
+                                // Library buckets keep their authored mixed-case names.
+                                bool is_bucket = (depth == 1) &&
+                                              (subsonic_is_root(entry) || local_is_bucket(entry));
+                                if (depth == 1 && !is_bucket) {
                                         char *upper = string_to_upper(orig_name);
                                         snprintf(orig_name, name_buf_size, "%s", upper);
                                         g_free(upper);
+                                }
+
+                                // Tree connector, same as file rows.
+                                if (depth >= 1) {
+                                        if (!entry->next)
+                                                draw_buffer_set_string(buf, draw_row, text_col, "└─ ", item_style);
+                                        else
+                                                draw_buffer_set_string(buf, draw_row, text_col, "├─ ", item_style);
+                                        text_col += 3;
+                                }
+
+                                // Bucket icons: cloud for the server, note for local.
+                                if (is_bucket) {
+                                        bool is_remote = subsonic_is_root(entry);
+                                        draw_buffer_set_string(buf, draw_row, text_col,
+                                                               is_remote ? "☁ " : "♪ ", item_style);
+                                        text_col += 2;
+                                        name_width -= 2;
+                                        if (name_width < 0)
+                                                name_width = 0;
                                 }
 
                                 snprintf(dir_name, name_buf_size, "%s", orig_name);

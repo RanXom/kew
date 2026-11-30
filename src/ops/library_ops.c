@@ -245,8 +245,11 @@ void *update_library_thread(void *arg)
                 // virtual node) is freed below.
                 subsonic_root = subsonic_build_tree();
         }
-        // Group loose local files the same way (tag reads = disk I/O).
-        local_group_loose_files(tmp);
+        // Bucket all local content, then group loose files inside the bucket
+        // (tag reads = disk I/O). Subsonic grafting happens post-assign below.
+        FileSystemEntry *bucket = local_bucket_wrap(tmp);
+        if (bucket)
+                local_group_loose_files(bucket);
 
         pthread_mutex_lock(&(model->state.library_mutex));
 
@@ -430,7 +433,136 @@ void update_library_if_changed_detected(bool wait_until_complete)
 }
 
 #define LOCAL_GROUP_PREFIX "localgroup://"
-static int local_group_id = -2000000; // negative: stripped before any save
+#define LOCAL_BUCKET_PATH "localmusic://"
+static int local_group_id = -2000000; // negative: never persisted in saves
+
+bool local_is_bucket(const FileSystemEntry *e)
+{
+        return e && e->full_path && strcmp(e->full_path, LOCAL_BUCKET_PATH) == 0;
+}
+
+FileSystemEntry *local_find_bucket(FileSystemEntry *library)
+{
+        if (!library)
+                return NULL;
+        for (FileSystemEntry *c = library->children; c; c = c->next) {
+                if (local_is_bucket(c))
+                        return c;
+        }
+        return NULL;
+}
+
+// Move every non-Subsonic top-level child under a trailing "Local Music"
+// bucket (order-preserving). Returns the bucket, or NULL when there is
+// nothing local to show.
+FileSystemEntry *local_bucket_wrap(FileSystemEntry *library)
+{
+        if (!library)
+                return NULL;
+        FileSystemEntry *bucket = local_find_bucket(library);
+        if (bucket)
+                return bucket;
+        FileSystemEntry *keep_head = NULL, *keep_tail = NULL;
+        FileSystemEntry *move_head = NULL, *move_tail = NULL;
+        for (FileSystemEntry *c = library->children, *next; c; c = next) {
+                next = c->next;
+                c->next = NULL;
+                bool is_remote = c->full_path &&
+                                  strncmp(c->full_path, "subsonic://", sizeof("subsonic://") - 1) == 0;
+                if (is_remote) {
+                        if (keep_tail)
+                                keep_tail->next = c;
+                        else
+                                keep_head = c;
+                        keep_tail = c;
+                } else {
+                        if (move_tail)
+                                move_tail->next = c;
+                        else
+                                move_head = c;
+                        move_tail = c;
+                }
+        }
+        if (!move_head) {
+                library->children = keep_head;
+                return NULL;
+        }
+        bucket = calloc(1, sizeof(*bucket));
+        if (!bucket) {
+                if (keep_tail)
+                        keep_tail->next = move_head;
+                else
+                        keep_head = move_head;
+                library->children = keep_head;
+                return NULL;
+        }
+        bucket->name = strdup("Local Music");
+        bucket->full_path = strdup(LOCAL_BUCKET_PATH);
+        if (!bucket->name || !bucket->full_path) {
+                free(bucket->name);
+                free(bucket->full_path);
+                free(bucket);
+                if (keep_tail)
+                        keep_tail->next = move_head;
+                else
+                        keep_head = move_head;
+                library->children = keep_head;
+                return NULL;
+        }
+        bucket->is_directory = 1;
+        bucket->id = local_group_id--;
+        bucket->parent = library;
+        bucket->parent_id = library->id;
+        bucket->children = move_head;
+        for (FileSystemEntry *c = move_head; c; c = c->next) {
+                c->parent = bucket;
+                c->parent_id = bucket->id;
+        }
+        if (keep_tail)
+                keep_tail->next = bucket;
+        else
+                keep_head = bucket;
+        library->children = keep_head;
+        return bucket;
+}
+
+// Inverse of local_bucket_wrap: move the bucket's children back to the
+// library root (order-preserving) and free the bucket node.
+void local_bucket_unwrap(FileSystemEntry *library)
+{
+        if (!library)
+                return;
+        FileSystemEntry *bucket = local_find_bucket(library);
+        if (!bucket)
+                return;
+        FileSystemEntry *keep_head = NULL, *keep_tail = NULL;
+        for (FileSystemEntry *c = library->children, *next; c; c = next) {
+                next = c->next;
+                if (c == bucket)
+                        continue;
+                c->next = NULL;
+                if (keep_tail)
+                        keep_tail->next = c;
+                else
+                        keep_head = c;
+                keep_tail = c;
+        }
+        for (FileSystemEntry *c = bucket->children, *next; c; c = next) {
+                next = c->next;
+                c->next = NULL;
+                c->parent = library;
+                c->parent_id = library->id;
+                if (keep_tail)
+                        keep_tail->next = c;
+                else
+                        keep_head = c;
+                keep_tail = c;
+        }
+        library->children = keep_head;
+        free(bucket->name);
+        free(bucket->full_path);
+        free(bucket);
+}
 
 static bool is_local_group_node(const FileSystemEntry *e)
 {
@@ -690,9 +822,14 @@ void save_library(void)
         // are fetched live (and full_paths may be rewritten to cache
         // locations), and local grouping is rebuilt deterministically.
         FileSystemEntry *sub = subsonic_detach_library(library);
-        local_ungroup_files(library);
+        FileSystemEntry *bkt = local_find_bucket(library);
+        if (bkt)
+                local_ungroup_files(bkt);
+        local_bucket_unwrap(library);
         write_tree_to_binary(library, filepath);
-        local_group_loose_files(library);
+        bkt = local_bucket_wrap(library);
+        if (bkt)
+                local_group_loose_files(bkt);
         subsonic_reattach_library(library, sub);
 
         free(filepath);
@@ -787,7 +924,9 @@ void library_init(bool set_enqueued_status)
                         model->state.ui.subsonic_view_mode = subsonic_default_view_mode();
                 }
                 subsonic_graft_library(model->library);
-                local_group_loose_files(model->library);
+                FileSystemEntry *bkt = local_bucket_wrap(model->library);
+                if (bkt)
+                        local_group_loose_files(bkt);
         }
 }
 

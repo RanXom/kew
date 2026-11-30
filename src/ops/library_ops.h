@@ -41,6 +41,22 @@ void local_group_loose_files(FileSystemEntry *library);
 /** Inverse of local_group_loose_files. */
 void local_ungroup_files(FileSystemEntry *library);
 
+/** True when e is the virtual "Local Music" bucket root. */
+bool local_is_bucket(const FileSystemEntry *e);
+
+/** Find the bucket child of library, or NULL. */
+FileSystemEntry *local_find_bucket(FileSystemEntry *library);
+
+/**
+ * Move every non-Subsonic top-level child under a trailing "Local Music"
+ * bucket (order-preserving). Returns the bucket, or NULL when there is
+ * nothing local to show.
+ */
+FileSystemEntry *local_bucket_wrap(FileSystemEntry *library);
+
+/** Inverse of local_bucket_wrap. */
+void local_bucket_unwrap(FileSystemEntry *library);
+
 /**
  * @brief Update the library by rescanning the given path.
  *

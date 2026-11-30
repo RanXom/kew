@@ -1,0 +1,22 @@
+/**
+ * @file subsonic_cache.h
+ * @brief Persistent LRU file cache for streamed tracks + covers.
+ * Layout: <cache_dir>/<song_id>.<ext> ; eviction by mtime, capped at cache_size_mb.
+ * Covers: <cache_dir>/covers/<cover_id>.jpg
+ */
+#ifndef SUBSONIC_CACHE_H
+#define SUBSONIC_CACHE_H
+
+#include "subsonic_config.h"
+#include <stdbool.h>
+
+// Returns cached path in out_path (or false if miss). Hit refreshes mtime for LRU.
+bool subsonic_cache_lookup(const SubsonicConfig *cfg, const char *song_id, char *out_path,
+                           unsigned long out_len);
+// Reserve + finalize a download, then enforce LRU budget.
+int subsonic_cache_store(const SubsonicConfig *cfg, const char *song_id, const char *tmp_path,
+                         const char *ext);
+// Remove oldest files until under budget.
+void subsonic_cache_enforce_budget(const SubsonicConfig *cfg);
+
+#endif

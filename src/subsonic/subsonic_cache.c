@@ -1,0 +1,137 @@
+#include "subsonic_cache.h"
+#include <dirent.h>
+#include <glib.h>
+#include <glib/gstdio.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <utime.h>
+
+static void ensure_dir(const char *path)
+{
+        char tmp[1024];
+        g_strlcpy(tmp, path, sizeof(tmp));
+        for (char *p = tmp + 1; *p; p++) {
+                if (*p == '/') {
+                        *p = '\0';
+                        g_mkdir_with_parents(tmp, 0755);
+                        *p = '/';
+                }
+        }
+        g_mkdir_with_parents(tmp, 0755);
+}
+
+bool subsonic_cache_lookup(const SubsonicConfig *cfg, const char *song_id, char *out_path,
+                           unsigned long out_len)
+{
+        // sanitize id -> filename (alnum, dash, underscore)
+        char safe[128];
+        size_t j = 0;
+        for (size_t i = 0; song_id[i] && j + 1 < sizeof(safe); i++) {
+                char c = song_id[i];
+                if (g_ascii_isalnum(c) || c == '-' || c == '_')
+                        safe[j++] = c;
+        }
+        safe[j] = '\0';
+        if (!safe[0])
+                return false;
+
+        const char *exts[] = {"opus", "mp3", "flac", "ogg", "m4a", NULL};
+        for (int i = 0; exts[i]; i++) {
+                char cand[1024];
+                snprintf(cand, sizeof(cand), "%s/%s.%s", cfg->cache_dir, safe, exts[i]);
+                if (g_file_test(cand, G_FILE_TEST_IS_REGULAR)) {
+                        // refresh mtime for LRU
+                        utime(cand, NULL);
+                        g_strlcpy(out_path, cand, out_len);
+                        return true;
+                }
+        }
+        return false;
+}
+
+int subsonic_cache_store(const SubsonicConfig *cfg, const char *song_id, const char *tmp_path,
+                         const char *ext)
+{
+        char safe[128];
+        size_t j = 0;
+        for (size_t i = 0; song_id[i] && j + 1 < sizeof(safe); i++) {
+                char c = song_id[i];
+                if (g_ascii_isalnum(c) || c == '-' || c == '_')
+                        safe[j++] = c;
+        }
+        safe[j] = '\0';
+        if (!safe[0])
+                return -1;
+
+        ensure_dir(cfg->cache_dir);
+        char dest[1024];
+        snprintf(dest, sizeof(dest), "%s/%s.%s", cfg->cache_dir, safe, ext);
+        if (rename(tmp_path, dest) != 0)
+                return -1;
+        subsonic_cache_enforce_budget(cfg);
+        return 0;
+}
+
+typedef struct {
+        char *path;
+        time_t mtime;
+        off_t size;
+} CacheEntry;
+
+static int cmp_mtime(const void *a, const void *b)
+{
+        const CacheEntry *x = a, *y = b;
+        return (x->mtime < y->mtime) ? -1 : (x->mtime > y->mtime);
+}
+
+void subsonic_cache_enforce_budget(const SubsonicConfig *cfg)
+{
+        if (cfg->cache_size_mb <= 0)
+                return;
+        long long budget = (long long)cfg->cache_size_mb * 1024 * 1024;
+
+        DIR *d = opendir(cfg->cache_dir);
+        if (!d)
+                return;
+        CacheEntry *entries = NULL;
+        size_t n = 0, cap = 0;
+        long long total = 0;
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+                if (de->d_name[0] == '.')
+                        continue;
+                char full[1024];
+                snprintf(full, sizeof(full), "%s/%s", cfg->cache_dir, de->d_name);
+                struct stat st;
+                if (stat(full, &st) != 0 || !S_ISREG(st.st_mode))
+                        continue;
+                if (n == cap) {
+                        cap = cap ? cap * 2 : 64;
+                        entries = realloc(entries, cap * sizeof(*entries));
+                }
+                entries[n].path = strdup(full);
+                entries[n].mtime = st.st_mtime;
+                entries[n].size = st.st_size;
+                total += st.st_size;
+                n++;
+        }
+        closedir(d);
+
+        if (total <= budget) {
+                for (size_t i = 0; i < n; i++)
+                        free(entries[i].path);
+                free(entries);
+                return;
+        }
+        qsort(entries, n, sizeof(*entries), cmp_mtime); // oldest first
+        for (size_t i = 0; i < n && total > budget; i++) {
+                if (remove(entries[i].path) == 0)
+                        total -= entries[i].size;
+        }
+        for (size_t i = 0; i < n; i++)
+                free(entries[i].path);
+        free(entries);
+}

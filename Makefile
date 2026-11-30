@@ -127,11 +127,11 @@ LOCAL_INC = \
     -Iinclude/nestegg
 
 ifeq ($(UNAME_S),Darwin)
-    PKG_LIBS = gio-2.0 chafa fftw3f opus opusfile vorbis vorbisfile ogg glib-2.0 taglib gdk-pixbuf-2.0
+    PKG_LIBS = gio-2.0 chafa fftw3f opus opusfile vorbis vorbisfile ogg glib-2.0 taglib gdk-pixbuf-2.0 json-glib-1.0 libcurl
 else ifneq ($(findstring MINGW,$(UNAME_S))$(findstring MSYS,$(UNAME_S)),)
-    PKG_LIBS = gio-2.0 gio-windows-2.0 chafa fftw3f opus opusfile vorbis vorbisfile ogg glib-2.0 taglib
+    PKG_LIBS = gio-2.0 gio-windows-2.0 chafa fftw3f opus opusfile vorbis vorbisfile ogg glib-2.0 taglib json-glib-1.0 libcurl
 else
-    PKG_LIBS = gio-2.0 chafa fftw3f opus opusfile vorbis vorbisfile ogg glib-2.0 taglib
+    PKG_LIBS = gio-2.0 chafa fftw3f opus opusfile vorbis vorbisfile ogg glib-2.0 taglib json-glib-1.0 libcurl
 endif
 
 PKG_CFLAGS  = $(shell $(PKG_CONFIG) --cflags $(PKG_LIBS))
@@ -274,7 +274,7 @@ SRCS = src/common/appstate.c src/ui/common_ui.c src/common/common.c \
        src/sound/decoders.c src/sound/audio_file_info.c src/sound/playback.c src/sound/volume.c \
        src/sys/sys_integration.c src/sys/notifications.c src/sys/mpris.c src/sys/discord_rpc.c \
        src/ops/playback_ops.c src/ops/playback_clock.c src/ops/search_ops.c src/ops/search_match.c src/ops/playback_system.c \
-       src/ops/playlist_ops.c src/ops/library_ops.c src/ops/track_manager.c src/ops/playback_state.c \
+       src/ops/playlist_ops.c src/ops/library_ops.c src/ops/track_manager.c src/ops/playback_state.c src/subsonic/subsonic_config.c src/subsonic/subsonic_api.c src/subsonic/subsonic_cache.c \
        src/ui/control_ui.c src/ui/components.c src/ui/input.c src/ui/playlist_ui.c src/ui/render_ui.c src/ui/render_terminal.c \
        src/ui/visuals.c src/ui/visualizations.c src/ui/queue_ui.c src/ui/settings.c src/ui/anims.c src/ui/cli.c \
        src/update/messages.c src/update/update.c src/update/effects.c \

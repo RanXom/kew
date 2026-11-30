@@ -25,5 +25,8 @@ typedef struct {
 
 void subsonic_config_init_defaults(SubsonicConfig *cfg);
 bool subsonic_config_is_complete(const SubsonicConfig *cfg);
+// Parses [subsonic] from the kewrc file. Returns 0 on success (file may
+// simply not contain the section -> enabled stays false).
+int subsonic_config_load(SubsonicConfig *cfg);
 
 #endif

@@ -68,6 +68,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. */
 
 #include "loader/song_loader.h"
 
+#include "subsonic/subsonic_cli.h"
+
 #include "ops/library_ops.h"
 #include "ops/playback_state.h"
 #include "ops/playback_system.h"
@@ -993,6 +995,14 @@ int main(int argc, char *argv[])
         show_help_and_exit(argc, argv);
         show_version_and_exit(argc, argv);
         set_path_and_exit(argc, argv);
+        {
+                int sub_rc = subsonic_cli_main(argc, argv);
+                if (sub_rc != -1) {
+                        k_log_shutdown();
+                        model_shutdown();
+                        exit(sub_rc);
+                }
+        }
         restart_if_already_running(argv);
         settings_init(&model->settings);
         transfer_settings_to_ui();

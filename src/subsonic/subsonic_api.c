@@ -133,6 +133,36 @@ int subsonic_download_track(const SubsonicConfig *cfg, const char *song_id, cons
         return 0;
 }
 
+int subsonic_ping(const SubsonicConfig *cfg, char **errmsg)
+{
+        if (errmsg)
+                *errmsg = NULL;
+        char *body = subsonic_get_json(cfg, "ping", NULL);
+        if (!body) {
+                if (errmsg)
+                        *errmsg = g_strdup("no response (network error or bad server URL)");
+                return -1;
+        }
+        // minimal parse: look for "status":"ok"
+        bool ok = (strstr(body, "\"status\":\"ok\"") != NULL ||
+                   strstr(body, "\"status\": \"ok\"") != NULL);
+        if (!ok && errmsg) {
+                // try to extract error message
+                char *p = strstr(body, "\"message\"");
+                if (p) {
+                        char msg[256] = {0};
+                        if (sscanf(p, "\"message\":\"%255[^\"]\"", msg) == 1)
+                                *errmsg = g_strdup_printf("server error: %s", msg);
+                        else
+                                *errmsg = g_strdup("server returned non-ok status");
+                } else {
+                        *errmsg = g_strdup_printf("server returned non-ok status (%.120s)", body);
+                }
+        }
+        g_free(body);
+        return ok ? 0 : -1;
+}
+
 int subsonic_download_cover(const SubsonicConfig *cfg, const char *cover_id, const char *dest_path)
 {
         if (!cover_id || !cover_id[0])

@@ -27,5 +27,8 @@ char *subsonic_get_json(const SubsonicConfig *cfg, const char *endpoint, const c
 int subsonic_download_track(const SubsonicConfig *cfg, const char *song_id, const char *dest_path);
 // Download cover art. Returns 0 on success (missing art is not fatal).
 int subsonic_download_cover(const SubsonicConfig *cfg, const char *cover_id, const char *dest_path);
+// Ping the server. Returns 0 if status==ok, else -1. On failure and errmsg
+// non-NULL, *errmsg is set to a malloc'd message (caller frees).
+int subsonic_ping(const SubsonicConfig *cfg, char **errmsg);
 
 #endif

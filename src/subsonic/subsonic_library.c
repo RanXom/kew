@@ -88,6 +88,41 @@ static void set_path(FileSystemEntry *e, const char *path)
         e->full_path = strdup(path);
 }
 
+// A terminal can only place one codepoint per cell, so Arabic (or any RTL /
+// shaping script) renders as disconnected glyph boxes — and terminals without
+// Arabic fallback fonts drop them entirely, leaving blank brackets. Titles like
+// "Al-Faatiha (سُورَةُ ٱلۡفَاتِحَةِ)" are therefore reduced to the Latin part:
+// drop any parenthesised group that contains no Latin/digit content.
+static void strip_nonlatin_parens(char *s)
+{
+        char *p = s;
+        while ((p = strchr(p, '(')) != NULL) {
+                char *close = strchr(p, ')');
+                if (!close)
+                        break;
+                bool has_latin = false;
+                for (char *q = p + 1; q < close; q++) {
+                        unsigned char c = (unsigned char)*q;
+                        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                            (c >= '0' && c <= '9')) {
+                                has_latin = true;
+                                break;
+                        }
+                }
+                if (has_latin) { // keep e.g. "(Live)", "(Part 2)"
+                        p = close + 1;
+                        continue;
+                }
+                // Drop the group plus any space padding before it.
+                char *end = close + 1;
+                char *cut = p;
+                while (cut > s && cut[-1] == ' ')
+                        cut--;
+                memmove(cut, end, strlen(end) + 1);
+                p = cut;
+        }
+}
+
 // Sanitize a display name: no '/' (tree separator), no newlines.
 static void sanitize(char *dst, size_t n, const char *src)
 {
@@ -277,6 +312,7 @@ int subsonic_load_dir_children(struct FileSystemEntry *dir)
                 SubsonicSong *s = songs->pdata[i];
                 char title[220];
                 sanitize(title, sizeof(title), s->title);
+                strip_nonlatin_parens(title);
                 char name[256];
                 if (s->track_number > 0)
                         snprintf(name, sizeof(name), "%02d - %s.%s", s->track_number,
@@ -340,6 +376,20 @@ static void fetch_cover_sidecar(const char *song_id, const char *cached_path)
                 rename(tmp, base);
         }
         g_free(s);
+}
+
+int subsonic_resolve_path(const char *path, char *out, size_t n)
+{
+        if (!path || !out || n == 0)
+                return -1;
+        if (strncmp(path, SUBSONIC_SONGS_PREFIX, sizeof(SUBSONIC_SONGS_PREFIX) - 1) != 0)
+                return -1;
+        ensure_cfg();
+        const char *sid = path + sizeof(SUBSONIC_SONGS_PREFIX) - 1;
+        if (subsonic_ensure_cached(&g_cfg, sid, out, n) != 0)
+                return -1;
+        fetch_cover_sidecar(sid, out);
+        return 0;
 }
 
 int subsonic_resolve_track(struct FileSystemEntry *e, char *out, size_t out_len)

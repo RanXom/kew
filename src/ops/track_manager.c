@@ -22,6 +22,8 @@
 #include "sound/audiotypes.h"
 #include "sound/sound_facade.h"
 
+#include "subsonic/subsonic_library.h"
+
 #include "sys/mpris.h"
 #include "sys/sys_integration.h"
 
@@ -65,6 +67,24 @@ void load_song(Node *song, bool is_first_decoder, bool replace_next_song)
                 ps->songHasErrors = true;
                 k_log("load_song: song was null");
                 return;
+        }
+
+        // Resolve remote (subsonic://) entries to a cached local file here —
+        // once per track, at the moment it is about to play. Doing this in
+        // load_song keeps album/artist enqueue instant and bounds the wait to a
+        // single track.
+        if (song->song.file_path &&
+            strncmp(song->song.file_path, "subsonic://", sizeof("subsonic://") - 1) == 0) {
+                char resolved[KEW_PATH_MAX];
+                set_error_message(_("Downloading track from Aether..."));
+                if (subsonic_resolve_path(song->song.file_path, resolved, sizeof(resolved)) != 0) {
+                        ps->songHasErrors = true;
+                        k_log("load_song: subsonic resolve failed: '%s'", song->song.file_path);
+                        set_error_message(_("Could not download this track from Aether."));
+                        return;
+                }
+                free(song->song.file_path);
+                song->song.file_path = strdup(resolved);
         }
 
         bool result = sound_system_is_decoding_possible(sound_sys, song->song.file_path);

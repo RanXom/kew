@@ -935,17 +935,11 @@ void enqueue_song(FileSystemEntry *child)
         if (!child)
                 return;
 
-        // Remote tracks resolve to LRU cache paths on first enqueue; the
-        // entry is rewritten in place so dequeue/search/playlist matching
-        // all see the same local path from here on.
-        if (subsonic_is_virtual(child)) {
-                char resolved[KEW_PATH_MAX];
-                if (subsonic_resolve_track(child, resolved, sizeof(resolved)) != 0) {
-                        set_error_message(_("Subsonic download failed."));
-                        return;
-                }
-        }
-
+        // NOTE: remote tracks are deliberately NOT downloaded here. Enqueue can
+        // touch hundreds of entries (whole album, whole artist) while the
+        // caller holds the library mutex, so resolving here downloaded gigabytes
+        // on the UI thread and looked like a hard freeze. Resolution happens at
+        // play time in load_song() instead, one track at a time.
         Model *model = get_model();
 
         if (model->state.settings.verbose_mode)

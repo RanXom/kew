@@ -114,6 +114,53 @@ static int cmp_mtime(const void *a, const void *b)
         return (x->mtime < y->mtime) ? -1 : (x->mtime > y->mtime);
 }
 
+// Remove temporaries left behind by interrupted downloads. Called at startup:
+// nothing can be in flight yet, so anything matching is garbage.
+void subsonic_cache_purge_temp(const SubsonicConfig *cfg)
+{
+        DIR *d = opendir(cfg->cache_dir);
+        if (!d)
+                return;
+        struct dirent *de;
+        char victim[1024];
+        int removed = 0;
+        while ((de = readdir(d)) != NULL) {
+                bool is_temp = strncmp(de->d_name, "tmp-", 4) == 0 ||
+                               strncmp(de->d_name, ".stream-", 8) == 0;
+                if (!is_temp)
+                        continue;
+                snprintf(victim, sizeof(victim), "%s/%s", cfg->cache_dir, de->d_name);
+                if (remove(victim) == 0)
+                        removed++;
+        }
+        closedir(d);
+        if (removed)
+                g_message("subsonic: removed %d abandoned temporary file(s)", removed);
+}
+
+// Cache statistics for `kew subsonic cache`.
+void subsonic_cache_stats(const SubsonicConfig *cfg, int *files, long long *bytes)
+{
+        *files = 0;
+        *bytes = 0;
+        DIR *d = opendir(cfg->cache_dir);
+        if (!d)
+                return;
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+                if (de->d_name[0] == '.')
+                        continue;
+                char full[1024];
+                snprintf(full, sizeof(full), "%s/%s", cfg->cache_dir, de->d_name);
+                struct stat st;
+                if (stat(full, &st) != 0 || !S_ISREG(st.st_mode))
+                        continue;
+                (*files)++;
+                *bytes += st.st_size;
+        }
+        closedir(d);
+}
+
 void subsonic_cache_enforce_budget(const SubsonicConfig *cfg)
 {
         if (cfg->cache_size_mb <= 0)
@@ -128,7 +175,10 @@ void subsonic_cache_enforce_budget(const SubsonicConfig *cfg)
         long long total = 0;
         struct dirent *de;
         while ((de = readdir(d)) != NULL) {
-                if (de->d_name[0] == '.')
+                // Skip only "." and "..". Dot-prefixed temporaries (.stream-*)
+                // used to be skipped here, which made them immortal: not counted
+                // toward the budget and never evicted.
+                if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0)
                         continue;
                 char full[1024];
                 snprintf(full, sizeof(full), "%s/%s", cfg->cache_dir, de->d_name);

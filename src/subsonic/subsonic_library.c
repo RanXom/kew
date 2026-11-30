@@ -184,6 +184,7 @@ struct FileSystemEntry *subsonic_build_tree(void)
         ensure_cfg();
         if (!subsonic_config_is_complete(&g_cfg))
                 return NULL;
+        subsonic_cache_purge_temp(&g_cfg); // abandoned .part/.stream files
         start_cache_validation();
 
         char *err = NULL;

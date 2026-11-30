@@ -19,6 +19,8 @@ static void print_usage(void)
         printf("  kew subsonic album <album-id>   Download whole album, play as playlist\n");
         printf("  kew subsonic cover <song-id>    Fetch cover art to cache, print path\n");
         printf("  kew subsonic refresh           Drop cached metadata, refetch next use\n");
+        printf("  kew subsonic cache             Show cache usage and budget\n");
+        printf("  kew subsonic cache clear       Delete all cached audio/covers\n");
 }
 
 static const char *kewrc_path(void)
@@ -304,6 +306,23 @@ int subsonic_cli_main(int *argcp, char ***argvp)
                         return 1;
                 }
                 return cmd_album(&cfg, argcp, argvp, argv[3]);
+        }
+
+        if (strcmp(cmd, "cache") == 0) {
+                int files = 0;
+                long long bytes = 0;
+                subsonic_cache_stats(&cfg, &files, &bytes);
+                printf("cache dir : %s\n", cfg.cache_dir);
+                printf("audio     : %d file(s), %.1f MB\n", files, bytes / (1024.0 * 1024.0));
+                printf("budget    : %d MB (LRU, oldest evicted on every new download)\n",
+                       cfg.cache_size_mb);
+                if (argc >= 4 && strcmp(argv[3], "clear") == 0) {
+                        char *rm = g_strdup_printf("rm -rf '%s'/*", cfg.cache_dir);
+                        (void)system(rm);
+                        g_free(rm);
+                        printf("cleared.\n");
+                }
+                return 0;
         }
 
         if (strcmp(cmd, "refresh") == 0) {

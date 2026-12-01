@@ -7,6 +7,10 @@
 typedef struct
 {
         char *file_path;
+        /* Human-readable name for the queue (falls back to the basename of
+         * file_path when NULL). Remote tracks resolve to cache paths like
+         * <hash>.opus, so the filename is not a usable label. */
+        char *display_title;
         double duration;
 } SongInfo;
 

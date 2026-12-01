@@ -50,6 +50,8 @@ int subsonic_resolve_track(struct FileSystemEntry *e, char *out, size_t out_len)
 bool subsonic_path_is_streamable(const char *path);
 // Extract the song id from a subsonic:// song URL. 0 on success.
 int subsonic_path_song_id(const char *path, char *out, size_t n);
+// Duration in seconds for a song id (0 when unknown). Populated at tree build.
+int subsonic_song_duration(const char *id);
 // True when [subsonic] stream=true (experimental chunked streaming).
 bool subsonic_streaming_enabled(void);
 // Resolve a subsonic:// URL to a cached local file, downloading if needed.

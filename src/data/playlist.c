@@ -411,6 +411,7 @@ void create_node(Node **node, const char *directory_path, int id)
 {
         SongInfo song;
         song.file_path = strdup(directory_path);
+        song.display_title = NULL;
         song.duration = 0.0;
 
         *node = (Node *)malloc(sizeof(Node));
@@ -435,6 +436,9 @@ void destroy_node(Node *node)
 
         if (node->song.file_path != NULL)
                 free(node->song.file_path);
+
+        if (node->song.display_title != NULL)
+                free(node->song.display_title);
 
         free(node);
 }

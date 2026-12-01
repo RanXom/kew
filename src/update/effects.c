@@ -4,6 +4,7 @@
 #include "common/common.h"
 
 #include "common/model.h"
+#include "subsonic/subsonic_download.h"
 #include "messages.h"
 
 #include "ui/visualizations.h"
@@ -147,6 +148,39 @@ void run_tick_commands(Model *model)
         mpris_update_track_list();
 
         calc_elapsed_time(model->song_duration);
+
+        // Asynchronous Aether download: show progress, then retry the load once
+        // the file is in the LRU cache. Runs on the tick, so the UI keeps
+        // rendering (menus stay usable) during the transfer.
+        {
+                SubsonicDownloadStatus dl = subsonic_download_status();
+                if (dl.active) {
+                        static const char *spin[] = {"|", "/", "-", "\\"};
+                        char msg[320];
+                        const char *anim = spin[model->updateCounter % 4];
+                        if (dl.fraction >= 0.0) {
+                                snprintf(msg, sizeof(msg), "%s %s  %d%%  (%.1f / %.1f MB)", anim,
+                                         _("Downloading"), (int)(dl.fraction * 100.0),
+                                         dl.downloaded / 1048576.0,
+                                         dl.total > 0 ? dl.total / 1048576.0 : 0.0);
+                        } else {
+                                snprintf(msg, sizeof(msg), "%s %s  %.1f MB", anim,
+                                         _("Downloading"), dl.downloaded / 1048576.0);
+                        }
+                        set_error_message(msg);
+                }
+                char done_path[KEW_PATH_MAX];
+                bool failed = false;
+                if (subsonic_download_take(done_path, sizeof(done_path), &failed)) {
+                        if (failed) {
+                                set_error_message(_("Could not download this track from Aether."));
+                        } else {
+                                set_error_message(_("Track ready. Starting playback..."));
+                                model->playbackState.loadedNextSong = false;
+                                dispatch_msg((struct Msg){.type = MSG_LOAD_WAITING_MUSIC});
+                        }
+                }
+        }
 
         PlaybackState *ps = &model->playbackState;
 

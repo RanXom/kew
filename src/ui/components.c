@@ -75,6 +75,13 @@ void prepare_playlist_string(Node *node, char *buffer, int buffer_size)
                 return;
         }
 
+        // Prefer the library name: remote entries resolve to <hash>.opus.
+        if (node->song.display_title && node->song.display_title[0]) {
+                c_strcpy(buffer, node->song.display_title, buffer_size);
+                buffer[buffer_size - 1] = '\0';
+                return;
+        }
+
         char file_path[KEW_PATH_MAX];
         c_strcpy(file_path, node->song.file_path, sizeof(file_path));
 

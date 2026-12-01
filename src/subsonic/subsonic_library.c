@@ -19,6 +19,16 @@
 
 static SubsonicConfig g_cfg;
 static bool g_cfg_loaded = false;
+// song id -> duration in seconds, captured when the tree is built. Used to
+// estimate download size (the stream endpoint sends no Content-Length).
+static GHashTable *g_durations = NULL;
+
+int subsonic_song_duration(const char *id)
+{
+        if (!g_durations || !id)
+                return 0;
+        return GPOINTER_TO_INT(g_hash_table_lookup(g_durations, id));
+}
 static int g_virtual_id = -1;
 
 static void ensure_cfg(void)
@@ -331,6 +341,10 @@ int subsonic_load_dir_children(struct FileSystemEntry *dir)
                 snprintf(path, sizeof(path), "%s%s.%s", SUBSONIC_SONGS_PREFIX, s->id, ext);
                 set_path(f, path);
                 f->track_number = s->track_number > 0 ? s->track_number : 0;
+                if (!g_durations)
+                        g_durations = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+                g_hash_table_replace(g_durations, g_strdup(s->id),
+                                     GINT_TO_POINTER(s->duration_secs > 0 ? s->duration_secs : 0));
                 f->disc_number = 1;
                 f->next = dir->children;
                 dir->children = f;

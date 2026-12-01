@@ -955,12 +955,18 @@ void enqueue_song(FileSystemEntry *child)
 
         Node *node = NULL;
         create_node(&node, child->full_path, id);
+        // Keep the human name from the library entry: remote tracks resolve to
+        // <hash>.opus in the cache, which would otherwise be the queue label.
+        if (child->name)
+                node->song.display_title = strdup(child->name);
         uint64_t tracklist_id = node->tracklist_id;
         if (add_to_list(unshuffled_playlist, node) == -1)
                 destroy_node(node);
 
         Node *node2 = NULL;
         create_node(&node2, child->full_path, id);
+        if (child->name)
+                node2->song.display_title = strdup(child->name);
         node2->tracklist_id = tracklist_id;
         if (add_to_list(playlist, node2) == -1)
                 destroy_node(node2);

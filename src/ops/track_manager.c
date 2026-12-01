@@ -24,6 +24,7 @@
 
 #include "subsonic/subsonic_cache.h"
 #include "subsonic/subsonic_config.h"
+#include "subsonic/subsonic_download.h"
 #include "subsonic/subsonic_library.h"
 
 #include "sys/mpris.h"
@@ -95,17 +96,23 @@ void load_song(Node *song, bool is_first_decoder, bool replace_next_song)
                         free(song->song.file_path);
                         song->song.file_path = strdup(cached);
                 } else if (!cfg.stream) {
-                        // Streaming disabled: fetch the whole track up front.
-                        char resolved[KEW_PATH_MAX];
-                        set_error_message(_("Downloading track from Aether..."));
-                        if (subsonic_resolve_path(song->song.file_path, resolved,
-                                                  sizeof(resolved)) != 0) {
-                                ps->songHasErrors = true;
-                                set_error_message(_("Could not download this track from Aether."));
-                                return;
-                        }
-                        free(song->song.file_path);
-                        song->song.file_path = strdup(resolved);
+                        // Fetch asynchronously: blocking here froze the UI for
+                        // the whole transfer. The tick loop reports progress and
+                        // retries load_song once the file lands in the cache.
+                        // Prefer the server's duration: Node durations are 0
+                        // until metadata loads, and the stream has no
+                        // Content-Length, so this drives the progress estimate.
+                        char sid[64];
+                        double dur = 0.0;
+                        if (subsonic_path_song_id(song->song.file_path, sid, sizeof(sid)) == 0)
+                                dur = (double)subsonic_song_duration(sid);
+                        if (dur <= 0)
+                                dur = song->song.duration;
+                        subsonic_download_begin(song->song.file_path,
+                                                song->song.file_path, dur,
+                                                cfg.max_bitrate);
+                        ps->songLoading = true; // spinner shown by the UI
+                        return;
                 }
                 // cfg.stream == true: keep subsonic:// so the decoder streams.
         }
